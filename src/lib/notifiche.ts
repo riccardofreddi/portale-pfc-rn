@@ -66,6 +66,21 @@
  *   usa lo STESSO gate silenzioso (12 pezzi nativi) per schedulare i
  *   promemoria di scadenza nell'orologio interno di Android (Alarm
  *   Manager esatti), che scattano anche se l'app e' chiusa da giorni.
+ *
+ * Novita' v4.125 (gli arrivi suonano):
+ * - l'handler qui sotto aveva shouldPlaySound false: era la scelta
+ *   "silenziosa" della v3.4 fatta per le notifiche di DOWNLOAD. Ma dalla
+ *   v4.118 quelle notifiche non esistono piu' (notificaDownload rimossa
+ *   come codice morto) e il muto e' rimasto: risultato, tutto cio' che
+ *   arriva a app APERTA (avvisi del portale, sveglie delle scadenze)
+ *   compariva ma NON suonava. Le notifiche locali oggi sono SOLO arrivi:
+ *   l'handler ora suona sempre.
+ * - a app CHIUSA niente cambia (e non dipendeva da questo handler): il
+ *   suono lo mette il canale Android "pfc-alerts-v2", che expo crea col
+ *   suono di DEFAULT quando "sound" non e' indicato (verificato nel
+ *   sorgente Kotlin della libreria 0.29.14:
+ *   createSoundUriFromArguments ritorna DEFAULT_NOTIFICATION_URI quando
+ *   la chiave manca). Il server inoltre manda defaultSound: true.
  */
 import { Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
@@ -246,6 +261,14 @@ export async function preparaNotifiche(): Promise<boolean> {
 
     if (!gestorePronto) {
       Notifications.setNotificationHandler({
+        // v4.125: shouldPlaySound TRUE. Prima era false, la scelta
+        // silenziosa della v3.4 fatta per i download: con i download come
+        // notifica spariti (v4.118), false non resta piu' nessuna
+        // notifica locale che debba stare muta — avvisi del portale
+        // (mostraAvvisoLocale, qui sotto) e sveglie scadenze
+        // (scadenze-locali.ts) sono tutti arrivi che l'utente deve
+        // sentire. Il suono e' quello di sistema (volume Notifiche del
+        // telefono, canale pfc-alerts-v2 con suono default).
         handleNotification: async () => ({
           // v4.118: su questa versione della libreria (0.29) il campo
           // corretto resta shouldShowAlert. Dalla 0.30 (Expo SDK 53) il
@@ -254,7 +277,7 @@ export async function preparaNotifiche(): Promise<boolean> {
           // campi nuovi (banner: true, list: true) prima di togliere
           // questo, altrimenti a schermo non compare piu' niente.
           shouldShowAlert: true,
-          shouldPlaySound: false,
+          shouldPlaySound: true,
           shouldSetBadge: false,
         }),
       });
