@@ -6,6 +6,9 @@
 import { create } from 'zustand';
 import type { DeepLinkTarget } from '@/lib/deeplink';
 import type { FileItem, User } from '@/types/api';
+// v4.126: il pallino numerato sull'icona (badge) e' la copia fedele dei
+// due contatori qui sotto: lo specchia il setter stesso (vedi sotto).
+import { aggiornaBadge, svuotaBadge } from '@/lib/badge';
 
 export type ClienteTab = 'archivio' | 'messaggi' | 'cassetto' | 'attivita';
 
@@ -89,6 +92,9 @@ export const useAppStore = create<AppState>((set) => ({
         // del precedente è una fuga di dati (per quanto piccola). Se
         // c'era già un utente collegato, l'indirizzo va BUTTATO.
         const avvioFreddo = s.user === null;
+        // v4.126: i contatori azzerati = pallino azzerato (il primo giro
+        // del poll lo riallinea al vero entro un secondo). Best-effort.
+        void svuotaBadge();
         return {
           user: u,
           loadingUser: false,
@@ -129,9 +135,23 @@ export const useAppStore = create<AppState>((set) => ({
 
   // Badge
   nNotifiche: 0,
-  setNNotifiche: (n) => set({ nNotifiche: n }),
+  setNNotifiche: (n) =>
+    set((s) => {
+      // v4.126: OGNI aggiornamento del contatore campanella aggiorna anche
+      // il pallino numerato sull'icona (badge). Un solo punto di passaggio:
+      // poll dei 30s, ritorno sull'app, push a app aperta, letture in
+      // campanella e cancellazioni — tutti passano da qui, nessuno deve
+      // ricordarsi del pallino. Best-effort: mai un errore a valle.
+      void aggiornaBadge(n, s.nMessaggiNonLetti);
+      return { nNotifiche: n };
+    }),
   nMessaggiNonLetti: 0,
-  setNMessaggiNonLetti: (n) => set({ nMessaggiNonLetti: n }),
+  setNMessaggiNonLetti: (n) =>
+    set((s) => {
+      // v4.126: come sopra, specchiato per l'altro contatore (messaggi).
+      void aggiornaBadge(s.nNotifiche, n);
+      return { nMessaggiNonLetti: n };
+    }),
 
   // Modali
   showNotifPanel: false,
@@ -150,7 +170,11 @@ export const useAppStore = create<AppState>((set) => ({
   setPendingDeepLink: (t) => set({ pendingDeepLink: t }),
 
   // Reset
-  reset: () =>
+  reset: () => {
+    // v4.126: uscita dall'account = pallino azzerato (le notifiche
+    // continuano ad arrivare come sempre, scelta v4.4: il pallino si
+    // riallinea al primo giro del poll di chi entra dopo).
+    void svuotaBadge();
     set({
       user: null,
       loadingUser: false,
@@ -165,5 +189,6 @@ export const useAppStore = create<AppState>((set) => ({
       introRipassoOpen: false,
       pendingDeepLink: null,
       clienteTab: 'archivio',
-    }),
+    });
+  },
 }));

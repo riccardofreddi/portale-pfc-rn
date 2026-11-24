@@ -27,6 +27,9 @@ import { EmptyState } from '@/components/EmptyState';
 import { SkeletonList } from '@/components/Skeleton';
 import { toast } from '@/components/Toaster';
 import { haptics } from '@/lib/haptics';
+// v4.126: il pulsante "Prova suono" usa la prova che va sul canale nuovo
+// "Avvisi e sveglie del telefono" (stesso canale delle sveglie 08:30).
+import { notificaProvaSuono } from '@/lib/notifiche';
 import { api } from '@/api/client';
 import { useAppStore } from '@/store/auth';
 import type { DeepLinkTarget } from '@/lib/deeplink';
@@ -74,6 +77,7 @@ export function NotificheModal() {
 
   const [notifiche, setNotifiche] = useState<Notifica[]>([]);
   const [loading, setLoading] = useState(true);
+  const [provaInCorso, setProvaInCorso] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -91,6 +95,38 @@ export function NotificheModal() {
   useEffect(() => {
     if (visible) load();
   }, [visible, load]);
+
+  /**
+   * v4.126 — PROVA SUONO: manda SUBITO l'avviso di prova sul canale nuovo
+   * "Avvisi e sveglie del telefono" (stesso canale, stesso suono e stesso
+   * popup delle sveglie delle scadenze delle 08:30). Chi lo tocca deve
+   * VEDERLO comparire e SENTIRLO suonare nell'istante: e' la verifica da 5
+   * secondi che risponde a "perche' non ha suonato?" senza aspettare la
+   * prossima scadenza. Se non suona, il problema sta nel telefono (volume
+   * notifiche, canale silenziato, Non disturbare): il messaggio dice dove
+   * guardare. Non tocca la campanella del server: e' solo una prova locale.
+   */
+  async function handleProvaSuono() {
+    if (provaInCorso) return;
+    setProvaInCorso(true);
+    haptics.tap();
+    try {
+      const esito = await notificaProvaSuono();
+      if (esito === 'ok') {
+        toast.success(
+          'Avviso di prova inviato',
+          'Devi vederlo e sentirlo suonare. Se NON suona: alza il volume NOTIFICHE del telefono (tasti volume → ingranaggio) e controlla Android → App → Portale Studio → Notifiche → "Avvisi e sveglie del telefono" con il suono attivo.',
+        );
+      } else {
+        toast.info(
+          'Prova non possibile',
+          "Il permesso delle notifiche manca o l'app non puo' mostrarle su questa copia: concedile da Android → App → Portale Studio → Notifiche e riprova.",
+        );
+      }
+    } finally {
+      setProvaInCorso(false);
+    }
+  }
 
   async function handleSegnaLetta(id: string) {
     haptics.tap();
@@ -237,6 +273,27 @@ export function NotificheModal() {
         </View>
       </View>
 
+      {/* v4.126: PROVA SUONO — sempre visibile in cima alla campanella:
+          manda un avviso reale sul canale nuovo (suono garantito) e chi lo
+          tocca deve sentirlo nell'istante. E' la verifica da 5 secondi del
+          suono, senza aspettare la prossima scadenza. */}
+      <Pressable
+        onPress={handleProvaSuono}
+        disabled={provaInCorso}
+        style={({ pressed }) => [
+          styles.provaBtn,
+          pressed && { opacity: 0.7 },
+        ]}
+        accessibilityLabel="Prova suono dell'avviso"
+      >
+        <Text style={styles.provaBtnText}>
+          {provaInCorso ? '⏳ Invio della prova…' : '🔊 Prova suono dell\'avviso'}
+        </Text>
+        <Text style={styles.provaBtnHint}>
+          Deve comparire e suonare ADESSO — come le sveglie dello studio
+        </Text>
+      </Pressable>
+
       {loading ? (
         <SkeletonList count={4} height={72} />
       ) : (
@@ -313,6 +370,21 @@ const makeStyles = (colors: ThemeColors) =>
     headerActionCancella: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: 8, backgroundColor: colors.dangerSoft },
     headerActionCancellaText: { ...typography.caption, color: colors.danger, fontWeight: '600' },
     title: { ...typography.h4, color: colors.textPrimary, fontWeight: '700' },
+    // v4.126: riga della PROVA SUONO (sotto il titolo, sopra la lista)
+    provaBtn: {
+      marginHorizontal: spacing.xl,
+      marginBottom: spacing.sm,
+      paddingVertical: spacing.md,
+      paddingHorizontal: spacing.md,
+      borderRadius: 12,
+      backgroundColor: colors.accentSoft,
+      borderWidth: 1,
+      borderColor: colors.accent,
+      alignItems: 'center',
+      gap: 2,
+    },
+    provaBtnText: { ...typography.bodySmall, color: colors.accent, fontWeight: '700' },
+    provaBtnHint: { ...typography.caption, color: colors.textSecondary },
     headerAction: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: 8, backgroundColor: colors.accentSoft },
     headerActionText: { ...typography.caption, color: colors.accent, fontWeight: '600' },
     list: { maxHeight: 500 },

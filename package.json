@@ -1,6 +1,6 @@
 {
   "name": "PortalePFCRN",
-  "version": "1.88.27",
+  "version": "1.88.28",
   "private": true,
   "main": "index.js",
   "scripts": {
@@ -11,6 +11,7 @@
     "prebuild": "expo prebuild",
     "build:android": "cd android && ./gradlew assembleRelease",
     "lint": "eslint .",
+    "test": "node scripts/test-badge.cjs",
     "typecheck": "tsc --noEmit",
     "clean:android": "cd android && ./gradlew clean",
     "pods": "cd ios && bundle install && RCT_NEW_ARCH_ENABLED=1 bundle exec pod install"

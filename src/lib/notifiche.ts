@@ -81,6 +81,34 @@
  *   sorgente Kotlin della libreria 0.29.14:
  *   createSoundUriFromArguments ritorna DEFAULT_NOTIFICATION_URI quando
  *   la chiave manca). Il server inoltre manda defaultSound: true.
+ *
+ * Novita' v4.126 (suono GARANTITO + pallino sull'icona + prova da 5 secondi):
+ * - CASO REALE del 24/11: sveglia "scade tra 6 giorni" arrivata alle 08:30
+ *   ma (con il telefono NON in silenzioso) senza suono. Verifica fatta nel
+ *   codice e nei sorgenti della libreria: a app CHIUSA il suono lo decide
+ *   SOLO il canale Android; il nostro era "pfc-alerts-v2", che su OGNI
+ *   telefono esiste con le impostazioni CONGELATE alla sua PRIMA
+ *   creazione: Android ignora ogni modifica successiva (nata da una
+ *   versione vecchia dell'app o toccata a mano in Impostazioni). Su carta
+ *   le impostazioni del codice sono giuste, ma su un telefono dove quel
+ *   canale e' nato/finito diverso il suono non c'e' e NESSUN codice puo'
+ *   risistemarlo: l'unica via e' un canale con un ID nuovo.
+ * - SOLUZIONE: canale NUOVO "pfc-alerts-v3" (CANALE_AVVISI qui sotto) con
+ *   importanza alta, vibrazione e suono ESPLICITO (suono di notifica del
+ *   telefono): nasce a processo avviato da MainActivity.kt e qui in
+ *   preparaNotifiche. Tutte le notifiche che l'app mostra da sola (sveglie
+ *   scadenze 08:30, avvisi a app aperta, Prova suono) lo usano: il suono
+ *   non dipende piu' dalla storia del telefono.
+ * - "pfc-alerts-v2" resta INTATTO e continua a essere creato: e' il
+ *   canale che il server indica nelle push FCM a app chiusa. Non si cambia
+ *   perche' i telefoni NON aggiornati non ce l'avrebbero (e le loro push
+ *   cadrebbero nel canale di riserva di Firebase, quasi mute).
+ * - PROVA SUONO: notificaProvaSuono() manda SUBITO un avviso su
+ *   CANALE_AVVISI: e' il pulsante "🔊 Prova suono" in campanella. Se NON
+ *   suona, il problema e' del telefono (volume notifiche, canale
+ *   silenziato, Non disturbare) e il messaggio della prova spiega dove
+ *   guardare. Il pallino numerato sull'icona (badge, come WhatsApp) e'
+ *   in badge.ts + badge-conto.ts.
  */
 import { Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
@@ -89,6 +117,19 @@ import { requireOptionalNativeModule } from 'expo-modules-core';
 import messaging from '@react-native-firebase/messaging';
 
 type ModuloNotifiche = typeof import('expo-notifications');
+
+/**
+ * v4.126 — Canale degli avvisi che l'app mostra DA SOLA: sveglie delle
+ * scadenze (08:30, anche a app chiusa), avvisi a app aperta e "Prova
+ * suono". Nasce da MainActivity.kt a processo avviato e qui in
+ * preparaNotifiche: importanza alta + vibrazione + suono di notifica del
+ * telefono, scritti esplicitamente. Canale NUOVO perche' Android congela
+ * le impostazioni di un canale alla prima creazione: un ID nuovo e' l'unica
+ * via per garantire le impostazioni giuste su OGNI telefono, anche dove il
+ * vecchio canale e' nato con una versione vecchia dell'app o e' stato
+ * toccato a mano in Impostazioni.
+ */
+export const CANALE_AVVISI = 'pfc-alerts-v3';
 
 /**
  * I 12 moduli nativi che la libreria notifiche richiede APPENA viene
@@ -299,11 +340,22 @@ export async function preparaNotifiche(): Promise<boolean> {
     // riserva della libreria). Sui telefoni dove era già stato creato
     // viene cancellato da MainActivity.kt all'avvio.
 
-    // v4.0: canale degli AVVISI del portale. Il server (push FCM di
-    // nuovi documenti, messaggi e scadenze) usa proprio questo id:
-    // creandolo dentro l'app, le push di sistema cadono nel canale
-    // giusto e sono ben visibili (importanza alta = compaiono anche
-    // a schermo spento con il popup).
+    // v4.126: canale NUOVO degli avvisi mostrati dall'app (sveglie scadenze,
+    // avvisi a app aperta, Prova suono). Le impostazioni che contano qui
+    // sono quelle scritte da MainActivity.kt a processo avviato (con suono
+    // ESPLICITO): questo create resta per avere il canale anche se il
+    // momento del native non fosse passato, con la stessa identica descrizione.
+    await Notifications.setNotificationChannelAsync(CANALE_AVVISI, {
+      name: 'Avvisi e sveglie del telefono',
+      description: "Sveglie delle scadenze (08:30) e avvisi mostrati dall'app",
+      importance: Notifications.AndroidImportance.HIGH,
+    });
+
+    // v4.0: canale degli AVVISI DEL SERVER. Il server (push FCM di
+    // nuovi documenti, messaggi e scadenze) usa proprio questo id quando
+    // l'app e' CHIUSA (e' Android a mostrarle): resta INTATTO perche' i
+    // telefoni NON aggiornati non avrebbero il canale nuovo (v4.126), le
+    // cui push cadrebbero nel canale di riserva di Firebase (quasi mute).
     await Notifications.setNotificationChannelAsync('pfc-alerts-v2', {
       name: 'Avvisi del portale',
       description: 'Nuovi documenti, messaggi e scadenze dello studio',
@@ -376,14 +428,55 @@ export async function mostraAvvisoLocale(
       // v4.2: SUBITO. v4.118: con il canale ESPLICITO: prima (trigger
       // null) la richiesta immediata finiva nel canale di riserva della
       // libreria e non rispettava il silenziamento del canale giusto.
-      // Il canale esiste per costruzione: preparaNotifiche (righe sopra)
-      // lo crea/verifica prima di arrivare qui, e da v4.118 lo crea
-      // anche MainActivity.kt a processo avviato.
-      trigger: { channelId: 'pfc-alerts-v2' },
+      // v4.126: canale NUOVO "Avvisi e sveglie del telefono" (CANALE_AVVISI):
+      // impostazioni garantite anche sui telefoni dove il canale vecchio e'
+      // nato diverso o e' stato silenziato a mano. Il canale esiste per
+      // costruzione: preparaNotifiche (righe sopra) lo crea/verifica prima
+      // di arrivare qui, e MainActivity.kt lo crea a processo avviato.
+      trigger: { channelId: CANALE_AVVISI },
     });
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * v4.126 — PROVA SUONO (il pulsante "🔊 Prova suono" della campanella).
+ *
+ * Manda SUBITO, sul canale nuovo "Avvisi e sveglie del telefono", un
+ * avviso locale identico per costruzione a quello delle sveglie delle
+ * scadenze: stesso canale, stesso suono di sistema, stesso popup. Chi lo
+ * tocca deve VEDERLO comparire e SENTIRLO suonare NELL'ISTANTE: e' la
+ * verifica da 5 secondi che risponde alla domanda "perche' non ha
+ * suonato?" senza aspettare la prossima scadenza.
+ *
+ * Esito:
+ * - 'ok'      : l'avviso e' partito (se non si sente: volume notifiche,
+ *               canale silenziato in Impostazioni Android, o Non disturbare);
+ * - 'no'      : le notifiche locali non sono disponibili (permesso negato
+ *               o copia senza i pezzi nativi): niente avviso, niente suono.
+ *
+ * Non tocca la campanella sul server e non aggiunge righe: e' una prova
+ * LOCALE, solo sulla barra di stato di questo telefono.
+ */
+export async function notificaProvaSuono(): Promise<'ok' | 'no'> {
+  try {
+    if (!(await preparaNotifiche())) return 'no';
+    const Notifications = await caricaModulo();
+    if (!Notifications) return 'no';
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: 'Prova suono',
+        body: "Devi aver sentito il suono: e' esattamente quello che suonano le sveglie dello studio.",
+        data: {},
+        categoryIdentifier: 'pfc-avviso',
+      },
+      trigger: { channelId: CANALE_AVVISI },
+    });
+    return 'ok';
+  } catch {
+    return 'no';
   }
 }
 

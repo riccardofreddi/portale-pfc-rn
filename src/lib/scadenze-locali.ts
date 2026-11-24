@@ -85,6 +85,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { api } from '@/api/client';
 import {
+  CANALE_AVVISI,
   caricaModuloNotifiche,
   preparaNotifiche,
 } from '@/lib/notifiche';
@@ -315,8 +316,20 @@ export async function setPromemoriaAttivi(attivo: boolean): Promise<void> {
   }
 }
 
-/** Canale degli avvisi del portale (creato da preparaNotifiche, importanza alta). */
-const CANALE = 'pfc-alerts-v2';
+/**
+ * v4.126 — Canale delle SVEGLIE: il NUOVO "Avvisi e sveglie del telefono"
+ * (CANALE_AVVISI, da notifiche.ts). Prima era "pfc-alerts-v2", che su ogni
+ * telefono esiste con le impostazioni congelate alla prima creazione: sui
+ * telefoni dove era nato/finito diverso la sveglia delle 08:30 poteva
+ * comparire SENZA SUONO anche con il telefono non in silenzioso (caso reale
+ * del 24/11). Il canale nuovo nasce con importanza alta, vibrazione e suono
+ * di notifica del telefono SCRITTI esplicitamente (MainActivity.kt), cosi'
+ * il suono non dipende piu' dalla storia del telefono. Le sveglie gia'
+ * in orologio sul canale vecchio migrano da sole: la sync usa gli stessi
+ * identificatori, quindi la prima apertura dopo l'aggiornamento le
+ * riscrive sul canale nuovo.
+ */
+const CANALE = CANALE_AVVISI;
 
 /** Ora del promemoria mattutino: 08:30 del giorno di scadenza. */
 const ORA_PROMEMORIA = 8;
