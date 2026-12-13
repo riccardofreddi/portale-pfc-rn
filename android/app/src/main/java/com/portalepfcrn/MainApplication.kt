@@ -21,8 +21,12 @@ class MainApplication : Application(), ReactApplication {
       ReactNativeHostWrapper(this, object : DefaultReactNativeHost(this) {
         override fun getPackages(): List<ReactPackage> =
             PackageList(this).packages.apply {
-              // Packages that cannot be autolinked yet can be added manually here, for example:
-              // add(MyReactNativePackage())
+                // Packages that cannot be autolinked yet can be added manually here, for example:
+                // add(MyReactNativePackage())
+                // v4.130: il medico legge anche gli interruttori che solo
+                // Android conosce (Non disturbare, silenzioso, volume
+                // notifiche, batteria): vedo DiagnosticaNotifichePackage.
+                add(DiagnosticaNotifichePackage())
             }
 
         override fun getJSMainModuleName(): String = "index"

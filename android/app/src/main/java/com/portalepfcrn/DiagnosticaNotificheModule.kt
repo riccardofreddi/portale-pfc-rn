@@ -1,0 +1,178 @@
+package com.portalepfcrn
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.media.AudioManager
+import android.os.Build
+import android.os.PowerManager
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.WritableNativeMap
+
+/**
+ * v4.130 — IL MEDICO LEGGE ANCHE GLI INTERRUTTORI CHE SOLO ANDROID CONOSCE.
+ *
+ * Perche' esiste: il caso reale del 13/12 — la prova in Impostazioni dice
+ * "push arrivata, mostrata dall'app" e il canale e' SANO (importanza alta,
+ * suono presente, verificati da JavaScript in v4.129), il permesso e'
+ * concesso, l'interruttore e' attivo... e la notifica NON si vede NE'
+ * suona. Con la verifica in barra (v4.129, getPresentedNotificationsAsync
+ * -> NotificationManager.getActiveNotifications) e' arrivata la conferma:
+ * Android STESSO non ha la notifica nella lista attiva. Nessun codice JS
+ * puo' leggere i motivi restanti: Non disturbare (filtro zen), telefono in
+ * silenzioso/vibrazione, volume delle notifiche a zero, restrizioni di
+ * batteria, filtri del produttore (Xiaomi/Huawei/Honor/Samsung).
+ *
+ * Questo modulo NON cambia niente: LEGGE e risponde al JavaScript. Il
+ * rapporto della prova (SettingsModal) usa questi fatti per dire IN PAROLE
+ * quale interruttore e' ancora chiuso, invece del generico "chiudi e
+ * riapri l'app" che e' ormai dimostrato inutile.
+ *
+ * Cosa legge:
+ * - filtroDnd/dndAttivo: NotificationManager.currentInterruptionFilter
+ *   (ALL=0 tutto libero, PRIORITY=1 solo priorita', NONE=2 silenzio
+ *   totale, ALARMS=3 solo sveglie, UNKNOWN=4 ignoto). Con DND attivo
+ *   notify() riesce, il canale legge sano e l'avviso NON compare E NON
+ *   suona: e' esattamente il quadro del cliente.
+ * - notificheInPausa: NotificationManager.areNotificationsPaused (API 24+).
+ * - ringer: AudioManager.ringerMode (0 silenzioso, 1 vibrazione, 2 normale).
+ * - volumeNotifiche/volumeMassimo: getStreamVolume(STREAM_NOTIFICATION).
+ * - batteriaProtetta: NOT PowerManager.isIgnoringBatteryOptimizations.
+ * - fabbrica/modello: Build.MANUFACTURER/Build.MODEL (i filtri OEM hanno
+ *   nomi diversi per produttore: la diagnosi puo' nominarli).
+ * - canale*: lettura NATIVA del canale "pfc-alerts-v3" (importanza e suono
+ *   reali di Android, seconda opinione sulla lettura di expo).
+ *
+ * notificaPresente(titolo): seconda opinione nativa sulla ricerca in barra
+ * (stesso giro di expo ma con i extras grezzi di Android: se expo dice
+ * assente e qui presente, la colpa e' della lettura; se assente anche
+ * qui, Android l'ha davvero scartata).
+ *
+ * Regole del modulo:
+ * - MAI eccezioni al ponte: ogni metodo prova/cattura e risponde sempre
+ *   (o rifiuta: il lato JS ha il suo gate e digerisce anche l'assenza del
+ *   modulo, su vecchie copie dell'app e su iOS resta semplicemente null).
+ * - ZERO scritture, ZERO impostazioni cambiate: solo letture.
+ */
+class DiagnosticaNotificheModule(reactContext: ReactApplicationContext) :
+    ReactContextBaseJavaModule(reactContext) {
+
+    override fun getName(): String = "DiagnosticaNotifiche"
+
+    @ReactMethod
+    fun statoSistema(promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+
+            val filtro = try {
+                nm.currentInterruptionFilter
+            } catch (e: Exception) {
+                NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+            }
+            val dndAttivo =
+                filtro == NotificationManager.INTERRUPTION_FILTER_PRIORITY ||
+                    filtro == NotificationManager.INTERRUPTION_FILTER_NONE ||
+                    filtro == NotificationManager.INTERRUPTION_FILTER_ALARMS
+
+            val mappa = WritableNativeMap().apply {
+                putInt("filtroDnd", filtro)
+                putBoolean("dndAttivo", dndAttivo)
+                putBoolean(
+                    "notificheInPausa",
+                    try {
+                        nm.areNotificationsPaused()
+                    } catch (e: Exception) {
+                        false
+                    },
+                )
+                putInt(
+                    "ringer",
+                    try {
+                        am.ringerMode
+                    } catch (e: Exception) {
+                        -1
+                    },
+                )
+                putInt(
+                    "volumeNotifiche",
+                    try {
+                        am.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
+                    } catch (e: Exception) {
+                        -1
+                    },
+                )
+                putInt(
+                    "volumeMassimo",
+                    try {
+                        am.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION)
+                    } catch (e: Exception) {
+                        -1
+                    },
+                )
+                putBoolean(
+                    "batteriaProtetta",
+                    try {
+                        !pm.isIgnoringBatteryOptimizations(ctx.packageName)
+                    } catch (e: Exception) {
+                        false
+                    },
+                )
+                putString("fabbrica", Build.MANUFACTURER ?: "")
+                putString("modello", Build.MODEL ?: "")
+
+                // Lettura NATIVA del canale degli avvisi (seconda opinione
+                // sulla lettura di expo; API 26+: sotto, campi null).
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val canale = nm.getNotificationChannel("pfc-alerts-v3")
+                    putBoolean("canaleEsiste", canale != null)
+                    putInt(
+                        "canaleImportanza",
+                        canale?.importance ?: NotificationManager.IMPORTANCE_NONE,
+                    )
+                    putBoolean("canaleSuono", canale?.sound != null)
+                } else {
+                    putBoolean("canaleEsiste", false)
+                    putInt("canaleImportanza", NotificationManager.IMPORTANCE_NONE)
+                    putBoolean("canaleSuono", false)
+                }
+            }
+            promise.resolve(mappa)
+        } catch (e: Exception) {
+            promise.reject("ERR_STATO_SISTEMA", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun notificaPresente(titolo: String, promise: Promise) {
+        try {
+            val nm = reactApplicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val cercato = titolo.trim()
+            if (cercato.isEmpty()) {
+                promise.resolve(false)
+                return
+            }
+            var trovata = false
+            for (sbn in nm.activeNotifications) {
+                val t = try {
+                    sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+                } catch (e: Exception) {
+                    null
+                }
+                if (t != null && t.trim() == cercato) {
+                    trovata = true
+                    break
+                }
+            }
+            promise.resolve(trovata)
+        } catch (e: Exception) {
+            promise.reject("ERR_NOTIFICA_PRESENTE", e.message, e)
+        }
+    }
+}

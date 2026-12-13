@@ -83,6 +83,15 @@ import {
   notificaInBarra,
   prendiRiparazioneCanaleDaSegnalare,
 } from '@/lib/notifiche';
+// v4.130: gli interruttori che solo Android conosce (Non disturbare,
+// silenzioso, volume notifiche, batteria, filtri del produttore): il
+// rapporto della prova li legge dal modulo nativo e NOMINA il motivo
+// invece del generico "chiudi e riapri" (ormai dimostrato inutile).
+import {
+  descriviStatoSistema,
+  leggiStatoSistemaNotifiche,
+  notificaPresenteNativa,
+} from '@/lib/diagnostica-notifiche';
 import { spacing, typography, useColors, useTheme, type ThemeColors, type ThemeMode } from '@/theme';
 
 const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; icon: 'phone-portrait-outline' | 'sunny-outline' | 'moon-outline' }> = [
@@ -264,6 +273,9 @@ export function SettingsModal() {
       }
     }
     const ultima = leggiUltimaPushRicevuta();
+    // v4.130: gli interruttori che solo Android conosce, letti dal nativo
+    // UNA volta per rapporto (null su vecchie copie/iOS: gate silenzioso).
+    const statoSistema = await leggiStatoSistemaNotifiche();
     const righe: Array<{ testo: string; forte?: boolean }> = [];
     if (!ultima) {
       righe.push({
@@ -323,12 +335,66 @@ export function SettingsModal() {
           testo: `La notifica è DAVVERO nella barra del telefono ("${ultima.titolo}"): se non l'hai vista, tira giù la barra dall'alto per rivederla. Se non ha suonato, resta solo il volume Notifiche a zero o Non disturbare attivo.`,
         });
       } else if (inBarra === false) {
-        righe.push({
-          testo:
-            'Il telefono NON tiene l\'avviso nella barra: bloccato a monte (canale o impostazioni di sistema). Chiudi l\'app del tutto, riaprila e rifai la prova.',
-          forte: true,
-        });
+        // v4.130: BASTA col "chiudi e riapri" (il cliente l'ha fatto e la
+        // notifica non è ancora comparsa): adesso il nativo dice QUALE
+        // interruttore è ancora chiuso, in ordine di probabilità. La prima
+        // domanda è: Android ha le notifiche attive? (v4.129 l'ha già
+        // dimostrato NO con il canale sano: resta il resto).
+        if (statoSistema) {
+          const nativa = await notificaPresenteNativa(ultima.titolo);
+          if (nativa === true) {
+            righe.push({
+              testo:
+                'L\'ultima lettura diretta di Android trova la notifica: tira giù la barra dall\'alto e cerca l\'avviso di Portale (se c\'è, il ritardo era della lettura, non del telefono).',
+            });
+          } else if (statoSistema.dndAttivo) {
+            righe.push({
+              testo:
+                `Non disturbare è ACCESO (${nomeFiltroDnd(statoSistema.filtroDnd)}): Android sta zittendo TUTTI gli avvisi del telefono, ecco perché non arriva nulla e non suona nulla. Tira giù la tendina dall\'alto e tocca «Non disturbare» per spegnerlo; se si riaccende da solo, controlla Impostazioni → Suoni e vibrazione → Non disturbare → Programmi. Poi rifai la prova.`,
+              forte: true,
+            });
+          } else if (statoSistema.notificheInPausa) {
+            righe.push({
+              testo:
+                'Android tiene le notifiche IN PAUSA in questo momento (un orario di silenzio o un\'impostazione di sistema): gli avvisi vengono tenuti nascosti. Controlla «Non disturbare» e i suoi programmi, poi rifai la prova.',
+              forte: true,
+            });
+          } else if (statoSistema.batteriaProtetta) {
+            righe.push({
+              testo:
+                'Il telefono limita il lavoro di Portale per risparmiare batteria: su alcuni telefoni questo blocca anche gli avvisi. Apri Impostazioni Android → Applicazioni → Portale → Batteria → «Senza restrizioni», poi rifai la prova.',
+              forte: true,
+            });
+          } else {
+            righe.push({
+              testo:
+                `Android non dà alcun motivo: Non disturbare spento, volume notifiche presente, batteria libera. Il blocco è tra i filtri del produttore del telefono (i telefoni ${statoSistema.fabbrica || 'di alcuni marchi'} aggiungono filtri propri): apri Impostazioni Android → Applicazioni → Portale → Batteria → «Senza restrizioni» e, se c\'è, «Avvio automatico» / «Consenti avvisi sempre attivi». Poi rifai la prova.`,
+              forte: true,
+            });
+          }
+          if (!statoSistema.dndAttivo && (statoSistema.ringer === 0 || statoSistema.ringer === 1 || statoSistema.volumeNotifiche === 0)) {
+            righe.push({
+              testo:
+                'Per il SUONO, separato dalla comparsa: ' +
+                (statoSistema.ringer === 0
+                  ? 'il telefono è in SILENZIOSO'
+                  : statoSistema.ringer === 1
+                    ? 'il telefono è in VIBRAZIONE'
+                    : 'il volume delle Notifiche è a zero') +
+                '. Con questi interruttori l\'avviso può comparire ma senza suono.',
+            });
+          }
+        } else {
+          righe.push({
+            testo:
+              'Il telefono NON tiene l\'avviso nella barra: bloccato a monte (canale o impostazioni di sistema). Chiudi l\'app del tutto, riaprila e rifai la prova.',
+            forte: true,
+          });
+        }
       }
+    }
+    if (statoSistema) {
+      righe.push({ testo: descriviStatoSistema(statoSistema) });
     }
     righe.push({ testo: `Versione dell'app: ${APP_VERSION}` });
     righe.push({
@@ -365,6 +431,22 @@ export function SettingsModal() {
       });
     } catch {
       return '';
+    }
+  }
+
+  // v4.130: il nome in parole del filtro "Non disturbare" (valori nativi:
+  // 0 tutto libero, 1 solo priorita', 2 silenzio totale, 3 solo sveglie,
+  // 4 ignoto — vedi DiagnosticaNotificheModule.kt).
+  function nomeFiltroDnd(filtro: number): string {
+    switch (filtro) {
+      case 1:
+        return 'solo priorità';
+      case 2:
+        return 'silenzio totale';
+      case 3:
+        return 'solo sveglie';
+      default:
+        return 'modalità ignota';
     }
   }
 
