@@ -528,10 +528,24 @@ export const api = {
   },
 
   push: {
-    async fcmRegister(token: string, device: string): Promise<void> {
+    async fcmRegister(
+      token: string,
+      device: string,
+      // v4.127: il canale Android che QUESTA app ha creato
+      // ('pfc-alerts-v3', vedi CANALE_AVVISI in lib/notifiche). Il server
+      // lo annota nel campo "device" ('Android/av3') e da quel giro
+      // consegna le push FCM per questo telefono (di prova e quelle vere)
+      // sul canale che il telefono sa suonare, invece del vecchio
+      // 'pfc-alerts-v2' congelato muto su alcuni telefoni.
+      canaleAvvisi?: string,
+    ): Promise<void> {
       await apiFetch('/api/push/fcm', {
         method: 'POST',
-        body: JSON.stringify({ token, device }),
+        body: JSON.stringify({
+          token,
+          device,
+          ...(canaleAvvisi ? { canaleAvvisi } : {}),
+        }),
       });
     },
 

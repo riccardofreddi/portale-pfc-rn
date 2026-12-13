@@ -502,6 +502,17 @@ export function SettingsModal() {
                   {testInCorso ? 'Invio…' : 'Invia notifica di prova'}
                 </Text>
               </Pressable>
+              {/* v4.127: le DUE prove non sono lo stesso pulsante (il
+                  titolare del 13/12: "la stessa cosa sta in impostazioni").
+                  Questa e' la prova del GIRO COMPLETO: server → Firebase →
+                  telefono. La "Prova suono" della campanella controlla solo
+                  il telefono. Scritto qui in pagina per non confonderle più. */}
+              <Text style={styles.diagRiga}>
+                Qui si prova tutto il giro: dal server fino a questo telefono.
+              </Text>
+              <Text style={styles.diagRiga}>
+                La "Prova suono" nella campanella controlla solo il telefono.
+              </Text>
             </View>
           )}
 

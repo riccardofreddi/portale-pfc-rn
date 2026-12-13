@@ -44,6 +44,14 @@ import { useAppStore } from '@/store/auth';
 // v4.121: entra assicuraPermessoNotifiche (il permesso è UNO per tutta
 // l'app, chiesto con finestra sola e mutex condiviso — vedi notifiche.ts).
 import {
+  // v4.127: il canale che l'app dichiara al server alla registrazione:
+  // e' il canale nuovo "Avvisi e sveglie del telefono" (v4.126, nato
+  // giusto a processo avviato da MainActivity.kt) — il server lo annota
+  // e da quel giro consegna le push FCM di QUESTO telefono sul canale
+  // che sa suonare, invece del vecchio 'pfc-alerts-v2' congelato muto
+  // su alcuni telefoni (la "notifica di prova" di Impostazioni che
+  // "non funziona piu'").
+  CANALE_AVVISI,
   assicuraPermessoNotifiche,
   mostraAvvisoLocale,
   sulToccoNotifica,
@@ -214,7 +222,8 @@ function attaccaListenerRinnovoToken(): void {
     pushState.token = newToken;
     try {
       const device = Platform.OS === 'ios' ? 'iOS' : 'Android';
-      await api.push.fcmRegister(newToken, device);
+      // v4.127: dichiara anche il canale (vedi import qui sopra)
+      await api.push.fcmRegister(newToken, device, CANALE_AVVISI);
       console.log('[PUSH] token refreshed e re-inviato');
     } catch (err) {
       console.error('[PUSH] errore refresh token:', err);
@@ -285,7 +294,8 @@ async function registraPushInterno(): Promise<boolean> {
     pushState.error = '';
 
     const device = Platform.OS === 'ios' ? 'iOS' : 'Android';
-    await api.push.fcmRegister(token, device);
+    // v4.127: dichiara anche il canale (vedi import qui sopra)
+    await api.push.fcmRegister(token, device, CANALE_AVVISI);
     pushState.registered = true;
     console.log('[PUSH] token registrato:', token.slice(0, 20) + '...');
 
@@ -401,7 +411,8 @@ async function riRegistraInterna(): Promise<boolean> {
     // al prossimo foreground (fino a 10 minuti di ritardo).
     attaccaListenerRinnovoToken();
     const device = Platform.OS === 'ios' ? 'iOS' : 'Android';
-    await api.push.fcmRegister(token, device);
+    // v4.127: dichiara anche il canale (vedi import qui sopra)
+    await api.push.fcmRegister(token, device, CANALE_AVVISI);
     pushState.token = token;
     pushState.registered = true;
     pushState.error = '';
