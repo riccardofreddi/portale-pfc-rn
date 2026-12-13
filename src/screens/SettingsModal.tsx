@@ -35,7 +35,7 @@
  * volta (OnboardingScreen) SOPRA a tutto, senza smontare l'app: alla
  * fine il cliente riprende esattamente da dove era.
  */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   // v4.121: serve per rileggere lo stato al RIENTRO nel pannello (l'utente
   // concede il permesso dalle impostazioni di sistema e torna: il rientro è
@@ -62,6 +62,7 @@ import { useAppStore } from '@/store/auth';
 import {
   annullaDeregistrazionePendente,
   deregistraPushDaServer,
+  leggiUltimaPushRicevuta,
   pushState,
   registerPushForCurrentUser,
   resetStatoPushLocale,
@@ -126,6 +127,19 @@ export function SettingsModal() {
     promemoria: number | null;
   } | null>(null);
   const [testInCorso, setTestInCorso] = useState(false);
+  // v4.128: il rapporto della prova — righe in parole umane, popolate dopo
+  // l'attesa dell'arrivo (8 secondi) leggendo la memoria dell'app e le
+  // condizioni locali (interruttore, permesso, versione).
+  const [esitoTest, setEsitoTest] = useState<Array<{ testo: string; forte?: boolean }> | null>(null);
+  const timerProva = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // v4.128: se il pannello si smonta mentre aspetta l'arrivo, il timer non
+  // deve scrivere su un componente morto.
+  useEffect(() => {
+    return () => {
+      if (timerProva.current) clearTimeout(timerProva.current);
+    };
+  }, []);
 
   async function leggiStatoNotifiche() {
     promemoriaAttivi().then(setNotificheOn);
@@ -156,6 +170,9 @@ export function SettingsModal() {
 
   useEffect(() => {
     if (!visible) return;
+    // v4.128: il rapporto di una prova precedente non resta appeso: ogni
+    // apertura del pannello riparte pulito.
+    setEsitoTest(null);
     void leggiStatoNotifiche();
   }, [visible]);
 
@@ -188,19 +205,109 @@ export function SettingsModal() {
           'Notifica di test inviata',
           'Arriva in pochi secondi: guarda la barra di stato.',
         );
+        // v4.128: il verde dice solo che il SERVER ha spedito. Il rapporto
+        // qui sotto dice COSA è successo sul telefono: aspetta l'arrivo
+        // (8 secondi), poi legge la memoria dell'app e racconta tutto.
+        setEsitoTest([
+          { testo: 'Attendo l\'arrivo sul telefono (fino a 8 secondi)…', forte: true },
+        ]);
+        if (timerProva.current) clearTimeout(timerProva.current);
+        timerProva.current = setTimeout(() => {
+          void costruisciRapportoProva(res.sent ?? 0, res.tokenCount ?? 0);
+        }, 8000);
       } else {
         toast.warning(
           'Notifica non inviata',
           res.msg || 'Il telefono non risulta registrato per le notifiche.',
         );
+        // v4.128: anche il rifiuto del server merita il rapporto: di' cosa
+        // fare invece di lasciare il cliente davanti a un avviso ambiguo.
+        setEsitoTest([
+          { testo: 'La prova NON è partita: il server non ha nessun telefono per questo account nel registro.', forte: true },
+          { testo: res.msg || 'Accendi l\'interruttore "Ricevi gli avvisi dello studio" qui sopra e riapri l\'app: si registra da sola.' },
+        ]);
       }
     } catch (err) {
       toast.error(
         'Errore',
         err instanceof Error ? err.message : 'Invio di prova non riuscito',
       );
+      setEsitoTest([
+        { testo: 'La prova non è partita: errore di rete verso il server.', forte: true },
+        { testo: err instanceof Error ? err.message : 'Controlla la connessione e riprova.' },
+      ]);
     } finally {
       setTestInCorso(false);
+    }
+  }
+
+  // v4.128: il rapporto della prova. Legge la memoria dell'ultima push
+  // ricevuta (push.ts) e le condizioni locali, e le racconta in righe
+  // corte: prima la CONCLUSIONE, poi i fatti. Nessun gergo, nessun token.
+  async function costruisciRapportoProva(sent: number, tokenCount: number) {
+    const attivi = await promemoriaAttivi();
+    let permesso: boolean | null = null;
+    const Notifications = await caricaModuloNotifiche();
+    if (Notifications) {
+      try {
+        permesso = Boolean((await Notifications.getPermissionsAsync()).granted);
+      } catch {
+        permesso = null;
+      }
+    }
+    const ultima = leggiUltimaPushRicevuta();
+    const righe: Array<{ testo: string; forte?: boolean }> = [];
+    if (!ultima) {
+      righe.push({
+        testo: 'Il telefono NON ha ricevuto la push entro 8 secondi.',
+        forte: true,
+      });
+    } else if (ultima.mostrata) {
+      righe.push({
+        testo: `La push è ARRIVATA e l'app l'ha mostrata alle ${oraCorta(ultima.quando)}.`,
+        forte: true,
+      });
+    } else {
+      righe.push({
+        testo: `La push è ARRIVATA ma l'app l'ha NASCOSTA (${ultima.motivoSilenzio ?? 'motivo non noto'}).`,
+        forte: true,
+      });
+    }
+    righe.push({ testo: `Versione dell'app: ${APP_VERSION}` });
+    righe.push({
+      testo: attivi
+        ? 'Interruttore "Ricevi gli avvisi dello studio": ATTIVO'
+        : 'Interruttore "Ricevi gli avvisi dello studio": SPENTO — l\'app nasconde gli arrivi di proposito: accendilo qui sopra',
+    });
+    righe.push({
+      testo:
+        permesso === null
+          ? 'Permesso di notifica di Android: sconosciuto'
+          : permesso
+            ? 'Permesso di notifica di Android: concesso'
+            : 'Permesso di notifica di Android: NEGATO — tocca "Apri impostazioni" qui sopra',
+    });
+    righe.push({
+      testo: `Registro del server: ${tokenCount} telefono/i registrato/i, push spedita da Firebase: ${sent > 0 ? 'sì' : 'no'}`,
+    });
+    if (!ultima) {
+      righe.push({
+        testo: sent > 0
+          ? 'Il server ha spedito ma qui non è arrivata nulla: o il telefono ha ancora una vecchia versione dell\'app (aggiorna dal pannello che compare aprendo l\'app), o il telefono blocca gli arrivi (risparmio energetico/connessione), o il registro del server punta a un telefono vecchio (chiudi l\'app del tutto e riaprila: si ripresenta da sola).'
+          : 'La push non è nemmeno partita dal server: controlla l\'interruttore qui sopra e la registrazione ("Telefono registrato: sì").',
+      });
+    }
+    setEsitoTest(righe);
+  }
+
+  function oraCorta(quando: number): string {
+    try {
+      return new Date(quando).toLocaleTimeString('it-IT', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
     }
   }
 
@@ -513,6 +620,17 @@ export function SettingsModal() {
               <Text style={styles.diagRiga}>
                 La "Prova suono" nella campanella controlla solo il telefono.
               </Text>
+              {/* v4.128: il rapporto della prova — cosa è successo davvero,
+                  raccontato dall'app: arrivata, nascosta, o mai arrivata. */}
+              {esitoTest && esitoTest.length > 0 && (
+                <View style={styles.esitoBox}>
+                  {esitoTest.map((r, i) => (
+                    <Text key={i} style={r.forte ? styles.esitoForte : styles.diagRiga}>
+                      {r.testo}
+                    </Text>
+                  ))}
+                </View>
+              )}
             </View>
           )}
 
@@ -680,6 +798,16 @@ const makeStyles = (colors: ThemeColors) =>
       gap: 4,
     },
     diagRiga: { ...typography.caption, color: colors.textSecondary },
+    // v4.128 — il rapporto della prova: separato dalle spiegazioni, con la
+    // conclusione in risalto e i fatti sotto in tinta attenuata.
+    esitoBox: {
+      marginTop: 6,
+      paddingTop: 8,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+      gap: 4,
+    },
+    esitoForte: { ...typography.caption, color: colors.textPrimary, fontWeight: '700' },
     testBtn: {
       flexDirection: 'row',
       alignItems: 'center',

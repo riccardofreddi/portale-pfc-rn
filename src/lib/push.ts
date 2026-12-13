@@ -91,6 +91,40 @@ export const pushState = {
 };
 
 /**
+ * v4.128 — Memoria dell'ultima push FCM arrivata A APP APERTA (onMessage).
+ *
+ * Perche' esiste: la "notifica di prova" di Impostazioni mostrava il verde
+ * del server ("inviata!") e poi il silenzio: impossibile capire se il colpo
+ * era tra Firebase e il telefono o dentro l'app stessa. Ora OGNI push
+ * ricevuta a app aperta viene segnata QUI (titolo, quando, se mostrata e
+ * se no perche'): il rapporto della prova legge questa memoria e il
+ * pannello dice da solo se il telefono ha ricevuto, ha mostrato o ha
+ * nascosto l'arrivo. In memoria e non su disco basta e avanza: la prova
+ * avviene a pochi secondi di distanza nella stessa sessione.
+ */
+export type UltimaPushRicevuta = {
+  titolo: string;
+  quando: number;
+  mostrata: boolean;
+  motivoSilenzio?: string;
+};
+
+let ultimaPushRicevuta: UltimaPushRicevuta | null = null;
+
+/** L'ultima push arrivata a app aperta (null: mai arrivata in questa sessione). */
+export function leggiUltimaPushRicevuta(): UltimaPushRicevuta | null {
+  return ultimaPushRicevuta;
+}
+
+function segnaUltimaPushRicevuta(
+  titolo: string,
+  mostrata: boolean,
+  motivoSilenzio?: string,
+): void {
+  ultimaPushRicevuta = { titolo, quando: Date.now(), mostrata, motivoSilenzio };
+}
+
+/**
  * v4.112: DEREGISTRAZIONE PENDENTE. Prima, spegnendo le notifiche mentre il
  * telefono era OFFLINE, l'uscita dal registro del server NON avveniva (il
  * token era perso dalla memoria dell'app e la chiamata falliva ingoiata):
@@ -463,6 +497,13 @@ export function setupPushListeners(
     // i badge devono restare veritieri.
     if (!(await promemoriaAttivi())) {
       console.log('[PUSH] foreground con notifiche SPENTE: solo badge:', title);
+      // v4.128: segna l'arrivo taciuto: il rapporto della prova in
+      // Impostazioni lo racconta ("arrivata ma nascosta dall'interruttore").
+      segnaUltimaPushRicevuta(
+        title,
+        false,
+        'interruttore "Ricevi gli avvisi dello studio" spento: l\'app nasconde gli arrivi di proposito (v4.118)',
+      );
       DeviceEventEmitter.emit('pfc-push-ricevuta', { url, title });
       return;
     }
@@ -502,6 +543,12 @@ export function setupPushListeners(
     // url diverso) si comportano come sempre.
     const tabAttiva = useAppStore.getState().clienteTab;
     if (url.includes('tab=messaggi') && tabAttiva === 'messaggi') {
+      // v4.128: segna anche questo arrivo taciuto (il dedup v4.124).
+      segnaUltimaPushRicevuta(
+        title,
+        false,
+        'sei già nella schermata dei messaggi: il banner sarebbe un doppione',
+      );
       DeviceEventEmitter.emit('pfc-push-ricevuta', { url, title });
       return;
     }
@@ -515,6 +562,14 @@ export function setupPushListeners(
     } else {
       console.log('[PUSH] foreground (notifiche non attive):', title, '-', body);
     }
+    // v4.128: segna l'esito della presentazione: il rapporto della prova in
+    // Impostazioni legge questa memoria e sa dire "arrivata e mostrata"
+    // oppure "arrivata ma non presentata".
+    segnaUltimaPushRicevuta(
+      title,
+      mostrata,
+      mostrata ? undefined : 'la notifica di sistema non è partita: ripiego col messaggio in app',
+    );
 
     // v4.5: con l'app aperta il cliente deve VEDERE l'arrivo SUBITO.
     // v4.118: UN SOLO AVVISO. Se l'avviso di sistema è riuscito (barra di
