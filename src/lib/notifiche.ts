@@ -362,6 +362,24 @@ export async function preparaNotifiche(): Promise<boolean> {
       importance: Notifications.AndroidImportance.HIGH,
     });
 
+    // v4.129: VERIFICA E RIPARAZIONE del canale degli avvisi. Android
+    // CONGELA le impostazioni di un canale alla sua PRIMA creazione: se
+    // sul telefono il canale e' stato SPENTO (toccato a mano nelle
+    // impostazioni di sistema) o e' nato muto, il create qui sopra NON
+    // lo risistema (Android ignora i create successivi) e ogni notifica
+    // spinta sul canale sparisce SENZA TRACCIA: niente barra, niente
+    // suono, niente errore — e il rapporto della prova v4.128 diceva
+    // "mostrata" perche' la CREAZIONE riusciva comunque. Ora prima di
+    // ogni presentazione l'app LEGGE lo stato reale del canale e, se e'
+    // assente, spento o muto, lo cancella e lo RICREA con le impostazioni
+    // garantite: la notifica che segue parte su un canale sano.
+    const statoCanale = await garantisciCanaleAvvisi();
+    if (statoCanale.sistemato) {
+      console.log(
+        '[NOTIFICHE] canale pfc-alerts-v3 spento/muto: cancellato e ricreato con impostazioni garantite',
+      );
+    }
+
     // v4.54: categoria degli avvisi CON PULSANTI, come sulla web app
     // ("Apri" e "Segna come letto"). La categoria si registra UNA volta:
     // le notifiche la citano con categoryIdentifier (mostraAvvisoLocale)
@@ -395,6 +413,163 @@ export async function preparaNotifiche(): Promise<boolean> {
   } catch {
     // Dev client senza i moduli nativi (ricostruzione non ancora fatta).
     return false;
+  }
+}
+
+/**
+ * v4.129 — IL CANALE DEGLI AVVISI NON SI DÀ PIÙ PER SCONTATO.
+ *
+ * Perché esiste: il caso reale del 13/12 ore 14:04 — la prova in
+ * Impostazioni diceva "Push arrivata, mostrata dall'app alle 14:04" ma
+ * il cliente NON vedeva NIENTE e NON sentiva NIENTE. La diagnosi ha
+ * trovato il buco: "mostrata" significa solo che expo ha CREATO la
+ * notifica (scheduleNotificationAsync risolto true); che Android la
+ * abbia accettata nessuno lo verificava. Se il canale "pfc-alerts-v3"
+ * sul telefono è SPENTO o muto (le impostazioni di un canale sono
+ * CONGELATE alla prima creazione: v4.126), NotificationManager.notify()
+ * non fa NIENTE — niente barra, niente suono, niente errore — e il
+ * permesso d'app (concesso) e l'interruttore (attivo) non dicono
+ * NIENTE sul canale: sono tre interruttori separati nelle impostazioni
+ * di Android.
+ *
+ * La riparazione è possibile: cancellare il canale e ricrearlo con lo
+ * STESSO id. Android accetta le impostazioni NUOVE di un canale
+ * ricreato (il vecchio resta solo come "canale eliminato" nella
+ * lista delle impostazioni di sistema: un tombstone innocuo).
+ * Il suono NON viene scritto esplicitamente: la chiave assente fa
+ * nascere il canale col suono di default del telefono
+ * (DEFAULT_NOTIFICATION_URI, verificato nei sorgenti della libreria
+ * 0.29.14 — lo stesso accordo nativo/JS della v4.126).
+ *
+ * Freno antirumore: al massimo UNA riparazione al minuto — se il
+ * telefono la ri-spegne subito dopo, si evita il ciclo
+ * cancella/ricrea a ogni notifica (si riprova dopo 60 secondi).
+ */
+
+/** Lo stato REALE del canale degli avvisi letto dal telefono. */
+export type StatoCanaleAvvisi = {
+  /** false: moduli nativi assenti (gate v3.4 chiuso) o lettura fallita. */
+  disponibile: boolean;
+  /** Il canale esiste sul telefono. */
+  esiste: boolean;
+  /** Importanza alta (popup a schermo + suono consentito). */
+  importanzaAlta: boolean;
+  /** Il canale ha un suono (expo legge null quando è muto). */
+  conSuono: boolean;
+  /** true SOLO se QUESTA chiamata l'ha cancellato e ricreato. */
+  sistemato: boolean;
+};
+
+const ATTESA_TRA_RIPARAZIONI_MS = 60 * 1000;
+let ultimaRiparazioneCanale = 0;
+let riparazioneDaSegnalare = false;
+
+/**
+ * v4.129: segnale consume-once per il rapporto della prova: true se
+ * DOPO l'ultimo rapporto una riparazione è avvenuta (di solito nel
+ * preparaNotifiche del giro onMessage della prova stessa). Il rapporto
+ * lo racconta anche se la rilettura ora è sana: "era spento e l'app
+ * l'ha risistemata" è l'unica spiegazione onesta degli arrivi spariti.
+ */
+export function prendiRiparazioneCanaleDaSegnalare(): boolean {
+  const era = riparazioneDaSegnalare;
+  riparazioneDaSegnalare = false;
+  return era;
+}
+
+/**
+ * v4.129: legge lo stato reale del canale degli avvisi e, se è assente,
+ * SPENTO (importanza sotto alta) o MUTO (senza suono), lo cancella e lo
+ * ricrea con le impostazioni garantite (importanza alta + suono di
+ * default del telefono). Ritorna lo stato FINALE e "sistemato" se QUESTA
+ * chiamata ha riparato. Silenziosa su ogni errore: al peggio lo stato
+ * resta "non disponibile" e il rapporto lo dice.
+ */
+export async function garantisciCanaleAvvisi(): Promise<StatoCanaleAvvisi> {
+  const nonDisponibile: StatoCanaleAvvisi = {
+    disponibile: false,
+    esiste: false,
+    importanzaAlta: false,
+    conSuono: false,
+    sistemato: false,
+  };
+  try {
+    const Notifications = await caricaModulo();
+    if (!Notifications) return nonDisponibile;
+
+    const leggiStato = async (): Promise<{
+      esiste: boolean;
+      importanzaAlta: boolean;
+      conSuono: boolean;
+    }> => {
+      const canale = await Notifications.getNotificationChannelAsync(
+        CANALE_AVVISI,
+      );
+      return {
+        esiste: Boolean(canale),
+        // expo 0.29 mappa l'importanza nel suo enum (HIGH = 6): un canale
+        // spento dal telefono legge NONE (2) o valori sotto HIGH.
+        importanzaAlta: Boolean(
+          canale &&
+            Number(canale.importance) >= Number(Notifications.AndroidImportance.HIGH),
+        ),
+        // il serializzatore della libreria legge il suono del canale:
+        // null = muto, 'default' = suono di sistema, 'custom' = suono
+        // scelto (es. quello scritto da MainActivity.kt).
+        conSuono: Boolean(canale && canale.sound != null),
+      };
+    };
+
+    let stato = await leggiStato();
+    const rotto =
+      !stato.esiste || !stato.importanzaAlta || !stato.conSuono;
+    let sistemato = false;
+    if (rotto && Date.now() - ultimaRiparazioneCanale > ATTESA_TRA_RIPARAZIONI_MS) {
+      ultimaRiparazioneCanale = Date.now();
+      // La riparazione: cancellato e ricreato con lo stesso id (Android
+      // accetta le impostazioni nuove: vedi il commento del blocco sopra).
+      if (stato.esiste) {
+        await Notifications.deleteNotificationChannelAsync(CANALE_AVVISI);
+      }
+      await Notifications.setNotificationChannelAsync(CANALE_AVVISI, {
+        name: 'Avvisi e sveglie del telefono',
+        description: "Sveglie delle scadenze (08:30) e avvisi mostrati dall'app",
+        importance: Notifications.AndroidImportance.HIGH,
+      });
+      stato = await leggiStato();
+      // "sistemato" vale solo se la rilettura CONFERMA il canale sano: se
+      // il telefono lo ri-spegne subito, il rapporto deve dire la verita'
+      // ("ancora spento o muto") invece di promettere che ora funziona.
+      sistemato = stato.esiste && stato.importanzaAlta && stato.conSuono;
+      if (sistemato) {
+        riparazioneDaSegnalare = true;
+      }
+    }
+    return { disponibile: true, ...stato, sistemato };
+  } catch {
+    return nonDisponibile;
+  }
+}
+
+/**
+ * v4.129: la notifica è DAVVERO nella barra di stato del telefono?
+ * Cerca tra le notifiche PRESENTI (getPresentedNotificationsAsync) quella
+ * col titolo dato: la prova la chiama col titolo dell'ultima push ricevuta.
+ * Ritorna null se non verificabile (moduli assenti o lettura fallita) —
+ * il rapporto della prova distingue i tre esiti.
+ */
+export async function notificaInBarra(titolo: string): Promise<boolean | null> {
+  try {
+    const Notifications = await caricaModulo();
+    if (!Notifications) return null;
+    const cercato = String(titolo ?? '').trim();
+    if (!cercato) return null;
+    const presenti = await Notifications.getPresentedNotificationsAsync();
+    return presenti.some(
+      (n) => String(n?.request?.content?.title ?? '').trim() === cercato,
+    );
+  } catch {
+    return null;
   }
 }
 

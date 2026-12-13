@@ -74,7 +74,15 @@ import {
   promemoriaAttivi,
   setPromemoriaAttivi,
 } from '@/lib/scadenze-locali';
-import { caricaModuloNotifiche } from '@/lib/notifiche';
+// v4.129: anche il canale Android degli avvisi entra nel rapporto: stato
+// reale, riparazione automatica se spento/muto, e verifica della presenza
+// DAVVERO in barra (la creazione riuscita non bastava: vedi notifiche.ts).
+import {
+  caricaModuloNotifiche,
+  garantisciCanaleAvvisi,
+  notificaInBarra,
+  prendiRiparazioneCanaleDaSegnalare,
+} from '@/lib/notifiche';
 import { spacing, typography, useColors, useTheme, type ThemeColors, type ThemeMode } from '@/theme';
 
 const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; icon: 'phone-portrait-outline' | 'sunny-outline' | 'moon-outline' }> = [
@@ -272,6 +280,55 @@ export function SettingsModal() {
         testo: `La push è ARRIVATA ma l'app l'ha NASCOSTA (${ultima.motivoSilenzio ?? 'motivo non noto'}).`,
         forte: true,
       });
+    }
+    // v4.129: il canale degli avvisi NON si dà più per scontato. Prima di
+    // giudicare "mostrata" l'app verifica lo stato REALE del canale Android
+    // e lo risistema se è spento o muto (cancellato e ricreato: Android
+    // accetta le impostazioni nuove), poi controlla se la notifica è
+    // DAVVERO nella barra: un canale spento fa sparire l'avviso senza
+    // lasciare traccia, e il permesso d'app non dice niente sul canale.
+    if (ultima) {
+      const canale = await garantisciCanaleAvvisi();
+      if (canale.sistemato || prendiRiparazioneCanaleDaSegnalare()) {
+        righe.push({
+          testo:
+            'Il canale degli avvisi del telefono era SPENTO o muto: l\'app l\'ha risistemato da sola. Gli avvisi di prima spariscono per questo motivo. Rifai la prova: deve comparire e suonare.',
+          forte: true,
+        });
+      } else if (
+        canale.disponibile &&
+        canale.esiste &&
+        canale.importanzaAlta &&
+        canale.conSuono
+      ) {
+        righe.push({
+          testo:
+            'Canale degli avvisi ("Avvisi e sveglie del telefono"): attivo, importanza alta, suono presente.',
+        });
+      } else if (!canale.disponibile) {
+        righe.push({
+          testo:
+            'Canale degli avvisi: non verificabile su questa copia dell\'app.',
+        });
+      } else {
+        righe.push({
+          testo:
+            'Canale degli avvisi ancora SPENTO o muto: apri le impostazioni del telefono → Applicazioni → Portale → Notifiche e riattiva il canale "Avvisi e sveglie del telefono".',
+          forte: true,
+        });
+      }
+      const inBarra = await notificaInBarra(ultima.titolo);
+      if (inBarra === true) {
+        righe.push({
+          testo: `La notifica è DAVVERO nella barra del telefono ("${ultima.titolo}"): se non l'hai vista, tira giù la barra dall'alto per rivederla. Se non ha suonato, resta solo il volume Notifiche a zero o Non disturbare attivo.`,
+        });
+      } else if (inBarra === false) {
+        righe.push({
+          testo:
+            'Il telefono NON tiene l\'avviso nella barra: bloccato a monte (canale o impostazioni di sistema). Chiudi l\'app del tutto, riaprila e rifai la prova.',
+          forte: true,
+        });
+      }
     }
     righe.push({ testo: `Versione dell'app: ${APP_VERSION}` });
     righe.push({
