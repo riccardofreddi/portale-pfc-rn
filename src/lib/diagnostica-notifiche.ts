@@ -13,8 +13,17 @@
  * deve CRASHARE e nemmeno stampare errori: il gate qui sotto risponde
  * semplicemente null e il rapporto della prova dice "non verificabile".
  *
- * ZERO scritture: il modulo nativo non cambia alcuna impostazione del
- * telefono, legge e basta.
+ * v4.131 — oltre a LEGGERE, il modulo APRE LA STRADA per l'unico
+ * interruttore che resta chiuso sul caso reale del 14/12 (realme RMX3363:
+ * push arrivata e mostrata, canale sano, ma batteria con restrizioni —
+ * che realme riattiva a ogni reinstallazione dell'APK): due funzioni
+ * nuove APRONO la finestra ufficiale di Android per l'esenzione batteria
+ * (richiediBatteriaLibera) e la pagina "Avvio automatico" del produttore
+ * (apriAvvioAutomatico). Nessuna impostazione cambia da sola: decide
+ * sempre il tocco dell'utente su una finestra DI ANDROID.
+ *
+ * ZERO scritture dietro le spalle: il modulo nativo non cambia alcuna
+ * impostazione del telefono, apre pagine e legge, basta.
  */
 import { NativeModules } from 'react-native';
 
@@ -50,7 +59,18 @@ export type StatoSistemaNotifiche = {
 type ModuloDiagnostica = {
   statoSistema: () => Promise<StatoSistemaNotifiche>;
   notificaPresente: (titolo: string) => Promise<boolean>;
+  // v4.131: presenti SOLO nelle app compilate con la v4.131 (il gate
+  // sotto controlla il metodo, non solo il modulo: su un'app v4.130
+  // queste funzioni restano null senza mai lanciare errori).
+  apriBatteria?: () => Promise<string>;
+  apriAvvioAutomatico?: () => Promise<string>;
 };
+
+/** Esito di richiediBatteriaLibera (vedi il commento della funzione). */
+export type EsitoBatteria = 'libera' | 'richiesta' | 'dettagli' | 'impossibile';
+
+/** Esito di apriAvvioAutomatico (vedi il commento della funzione). */
+export type EsitoAvvio = 'aperto' | 'dettagli' | 'impossibile';
 
 function prendiModulo(): ModuloDiagnostica | null {
   try {
@@ -96,6 +116,63 @@ export async function notificaPresenteNativa(titolo: string): Promise<boolean | 
   if (!cercato) return null;
   try {
     return (await modulo.notificaPresente(cercato)) === true;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * v4.131 — UN TOCCO per l'interruttore "Batteria: con restrizioni" che il
+ * rapporto nomina. Apre la FINESTRA UFFICIALE di Android
+ * (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS): l'utente tocca "Consenti"
+ * e l'app esce dal risparmio energetico — la strada che su realme si
+ * riapre a ogni aggiornamento. Esiti:
+ * - "libera": il nativo dice che l'app e' GIA' senza restrizioni (niente
+ *   finestra: il rapporto si aggiorna da solo al rientro).
+ * - "richiesta": la finestra e' partita (decide il tocco dell'utente).
+ * - "dettagli": la skin non ha la finestra -> aperta la pagina dettagli
+ *   dell'app (dove la voce Batteria porta a "Senza restrizioni").
+ * - "impossibile": nemmeno i dettagli sono partiti.
+ * null: modulo o metodo assente (copie v4.130 e prima, iOS) o errore —
+ * il rapporto resta come era, MAI un errore a valle.
+ */
+export async function richiediBatteriaLibera(): Promise<EsitoBatteria | null> {
+  const modulo = prendiModulo();
+  if (!modulo || typeof modulo.apriBatteria !== 'function') return null;
+  try {
+    const esito = await modulo.apriBatteria();
+    if (
+      esito === 'libera' ||
+      esito === 'richiesta' ||
+      esito === 'dettagli' ||
+      esito === 'impossibile'
+    ) {
+      return esito;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * v4.131 — La pagina "Avvio automatico" del produttore (realme UI/ColorOS,
+ * OPPO, MIUI, EMUI): dove l'interruttore che NESSUNA API legge si nasconde
+ * — il caso realme: Batteria "Senza restrizioni" non basta se l'Avvio
+ * automatico resta chiuso. Esiti: "aperto" (una pagina nota e' partita),
+ * "dettagli" (nessuna: aperta la pagina dettagli dell'app, la via normale
+ * — i nomi cambiano a ogni versione di skin), "impossibile". null se il
+ * modulo o il metodo non esistono o il nativo rifiuta: mai errori.
+ */
+export async function apriAvvioAutomatico(): Promise<EsitoAvvio | null> {
+  const modulo = prendiModulo();
+  if (!modulo || typeof modulo.apriAvvioAutomatico !== 'function') return null;
+  try {
+    const esito = await modulo.apriAvvioAutomatico();
+    if (esito === 'aperto' || esito === 'dettagli' || esito === 'impossibile') {
+      return esito;
+    }
+    return null;
   } catch {
     return null;
   }

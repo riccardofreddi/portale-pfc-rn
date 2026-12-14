@@ -24,6 +24,16 @@
          a runtime: la prima volta Android mostra solo il suo interruttore
          "Installa app sconosciute", poi sempre la solita conferma
          "Aggiorna app?". -->
+    <!-- v4.131: il tasto "Consenti batteria libera" del rapporto diagnostico
+         apre la FINESTRA UFFICIALE di Android
+         (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, quella con il bottone
+         "Consenti"): senza questo permesso dichiarato la finestra non parte
+         (SecurityException). L'app NON tocca da sola nessuna impostazione:
+         decide sempre il tocco dell'utente sulla finestra DI ANDROID.
+         (Distribuzione fuori dal Play Store: nessuna politica da rispettare
+         su questo permesso, come gia' per REQUEST_INSTALL_PACKAGES v4.100.) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- v4.92: da Android 11 l'app non vede le app che aprono siti (browser)

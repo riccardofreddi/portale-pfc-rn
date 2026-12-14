@@ -3,10 +3,14 @@ package com.portalepfcrn
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -52,11 +56,34 @@ import com.facebook.react.bridge.WritableNativeMap
  * assente e qui presente, la colpa e' della lettura; se assente anche
  * qui, Android l'ha davvero scartata).
  *
+ * Novita' v4.131 — IL MEDICO NON SOLO LEGGE, APRE ANCHE LA STRADA: il
+ * caso reale del 14/12 (realme RMX3363) ha provato che il giro FCM e'
+ * a posto (push arrivata e mostrata alle 22:24, canale sano, DND spento,
+ * volume presente) e resta UN solo interruttore chiuso: batteria con
+ * restrizioni — che realme riattiva a OGNI reinstallazione/aggiornamento
+ * dell'APK (ecco perche' "prima funzionava"). Cercare "Batteria" nei
+ * menu e' la parte che l'utente non deve piu' fare: due nuovi metodi
+ * APRONO la strada, senza mai cambiare nulla da soli:
+ * - apriBatteria(): se l'app e' gia' senza restrizioni risolve "libera";
+ *   altrimenti apre la FINESTRA UFFICIALE di Android
+ *   (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, richiede il permesso
+ *   in manifest v4.131): decide SEMPRE il tocco dell'utente
+ *   ("Consenti"). Se la skin non ha la finestra, fallback alla pagina
+ *   dettagli dell'app (esito "dettagli"); mai piu' su, esito
+ *   "impossibile".
+ * - apriAvvioAutomatico(): prova le pagine "Avvio automatico" note dei
+ *   produttori (ColorOS/realme UI, OPPO, MIUI, EMUI) e alla prima che
+ *   parte si ferma (esito "aperto"); nessuna esiste -> pagina dettagli
+ *   dell'app (esito "dettagli"); questi nomi cambiano a ogni versione
+ *   di skin, il fallback e' LA via normale, non un caso raro.
+ *
  * Regole del modulo:
  * - MAI eccezioni al ponte: ogni metodo prova/cattura e risponde sempre
  *   (o rifiuta: il lato JS ha il suo gate e digerisce anche l'assenza del
  *   modulo, su vecchie copie dell'app e su iOS resta semplicemente null).
- * - ZERO scritture, ZERO impostazioni cambiate: solo letture.
+ * - Letture sempre, DECISIONI mai: i due metodi nuovi aprono pagine e
+ *   finestre di sistema; nessun interruttore cambia senza il tocco
+ *   dell'utente su una finestra DI ANDROID.
  */
 class DiagnosticaNotificheModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -173,6 +200,111 @@ class DiagnosticaNotificheModule(reactContext: ReactApplicationContext) :
             promise.resolve(trovata)
         } catch (e: Exception) {
             promise.reject("ERR_NOTIFICA_PRESENTE", e.message, e)
+        }
+    }
+
+    /**
+     * v4.131 — UN TOCCO per l'interruttore che il rapporto nomina.
+     *
+     * Risposte (stringhe semplici, il gate JS valida):
+     * - "libera": PowerManager dice che l'app e' GIA' esclusa dall'ottimi-
+     *   zzazione: niente finestra, il rapporto si aggiorna da solo.
+     * - "richiesta": la finestra UFFICIALE di Android e' partita (decide
+     *   il tocco dell'utente: "Consenti").
+     * - "dettagli": la finestra non esiste su questa skin (ActivityNot-
+     *   FoundException) -> aperta la pagina dettagli dell'app, dove la
+     *   voce Batteria porta a "Senza restrizioni".
+     * - "impossibile": nemmeno i dettagli partono (non dovrebbe accadere:
+     *   e' la pagina che l'app stessa usa dal permesso v4.100).
+     */
+    @ReactMethod
+    fun apriBatteria(promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val giaLibera = try {
+                pm.isIgnoringBatteryOptimizations(ctx.packageName)
+            } catch (e: Exception) {
+                false
+            }
+            if (giaLibera) {
+                promise.resolve("libera")
+                return
+            }
+            try {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    .setData(Uri.parse("package:" + ctx.packageName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                promise.resolve("richiesta")
+                return
+            } catch (e: Exception) {
+                // Skin senza la finestra ufficiale: si scende al fallback.
+            }
+            try {
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.parse("package:" + ctx.packageName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                promise.resolve("dettagli")
+            } catch (e: Exception) {
+                promise.resolve("impossibile")
+            }
+        } catch (e: Exception) {
+            promise.reject("ERR_APRI_BATTERIA", e.message, e)
+        }
+    }
+
+    /**
+     * v4.131 — La pagina "Avvio automatico" del produttore, dove l'inter-
+     * ruttore che NESSUNA API legge si nasconde (il caso realme: Batteria
+     * "Senza restrizioni" non basta se l'Avvio automatico resta chiuso).
+     *
+     * I nomi delle activity cambiano a ogni versione di skin: si prova la
+     * lista nota e alla prima che PARTE si ferma ("aperto"); se nessuna
+     * esiste (o sono state spostate) si apre la pagina dettagli dell'app
+     * ("dettagli") — la via normale, non un caso raro. Mai errori.
+     */
+    @ReactMethod
+    fun apriAvvioAutomatico(promise: Promise) {
+        val candidati = listOf(
+            ComponentName(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupManagerActivity",
+            ),
+            ComponentName(
+                "com.oppo.safe",
+                "com.oppo.safe.permission.startup.StartupManagerActivity",
+            ),
+            ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            ),
+            ComponentName(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.startupmgr.StartupMgrActivity",
+            ),
+        )
+        for (nome in candidati) {
+            try {
+                val intent = Intent()
+                    .setComponent(nome)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactApplicationContext.startActivity(intent)
+                promise.resolve("aperto")
+                return
+            } catch (e: Exception) {
+                // Questa skin non ha (o ha spostato) quella pagina: il prossimo.
+            }
+        }
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:" + reactApplicationContext.packageName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactApplicationContext.startActivity(intent)
+            promise.resolve("dettagli")
+        } catch (e: Exception) {
+            promise.resolve("impossibile")
         }
     }
 }

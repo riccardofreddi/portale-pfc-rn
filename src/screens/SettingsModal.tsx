@@ -87,10 +87,16 @@ import {
 // silenzioso, volume notifiche, batteria, filtri del produttore): il
 // rapporto della prova li legge dal modulo nativo e NOMINA il motivo
 // invece del generico "chiudi e riapri" (ormai dimostrato inutile).
+// v4.131: il modulo apre anche la STRADA per l'interruttore che il caso
+// reale del 14/12 ha nominato (batteria con restrizioni che realme
+// riattiva a ogni reinstallazione): finestra ufficiale di Android +
+// pagina "Avvio automatico" del produttore, con un tocco ciascuna.
 import {
+  apriAvvioAutomatico,
   descriviStatoSistema,
   leggiStatoSistemaNotifiche,
   notificaPresenteNativa,
+  richiediBatteriaLibera,
 } from '@/lib/diagnostica-notifiche';
 import { spacing, typography, useColors, useTheme, type ThemeColors, type ThemeMode } from '@/theme';
 
@@ -150,6 +156,19 @@ export function SettingsModal() {
   const [esitoTest, setEsitoTest] = useState<Array<{ testo: string; forte?: boolean }> | null>(null);
   const timerProva = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // v4.131: i tasti rapidi del rapporto. batteriaProtettaRapporto: il
+  // rapporto ha letto batteria CON restrizioni -> il tasto apre la finestra
+  // ufficiale di Android (decide il tocco dell'utente, mai l'app).
+  // mostraAvvioAutomatico: batteria protetta o telefono di un marchio con
+  // filtri propri (realme/OPPO/Xiaomi/Huawei...) -> tasto per la pagina
+  // "Avvio automatico". rigaBatteriaRilettura: dopo "Consenti" il rientro
+  // in app rilegge il PowerManager e aggiorna il rapporto senza rifare la
+  // prova. batteriaInCorso: blocca i doppi tocchi mentre Android apre.
+  const [batteriaProtettaRapporto, setBatteriaProtettaRapporto] = useState(false);
+  const [mostraAvvioAutomatico, setMostraAvvioAutomatico] = useState(false);
+  const [rigaBatteriaRilettura, setRigaBatteriaRilettura] = useState<string | null>(null);
+  const [batteriaInCorso, setBatteriaInCorso] = useState(false);
+
   // v4.128: se il pannello si smonta mentre aspetta l'arrivo, il timer non
   // deve scrivere su un componente morto.
   useEffect(() => {
@@ -190,6 +209,10 @@ export function SettingsModal() {
     // v4.128: il rapporto di una prova precedente non resta appeso: ogni
     // apertura del pannello riparte pulito.
     setEsitoTest(null);
+    // v4.131: anche i tasti rapidi e la rilettura batteria ripartono puliti.
+    setBatteriaProtettaRapporto(false);
+    setMostraAvvioAutomatico(false);
+    setRigaBatteriaRilettura(null);
     void leggiStatoNotifiche();
   }, [visible]);
 
@@ -208,6 +231,32 @@ export function SettingsModal() {
     });
     return () => sub.remove();
   }, [visible]);
+
+  // v4.131: dopo "Consenti batteria libera" l'utente risponde alla finestra
+  // di Android e torna: al rientro (AppState active) la rilettura del
+  // PowerManager dice la verità nuova — il rapporto si aggiorna da solo,
+  // senza rifare la prova, e se è «Consenti» il tasto sparisce.
+  useEffect(() => {
+    if (!visible || !batteriaProtettaRapporto) return;
+    const sub = AppState.addEventListener('change', (stato) => {
+      if (stato !== 'active') return;
+      void (async () => {
+        const st = await leggiStatoSistemaNotifiche();
+        if (!st) return;
+        if (st.batteriaProtetta) {
+          setRigaBatteriaRilettura(
+            'Batteria (rilettura): ancora CON restrizioni — strada manuale: Impostazioni → Applicazioni → Portale → Batteria → «Senza restrizioni».',
+          );
+        } else {
+          setRigaBatteriaRilettura(
+            'Batteria (rilettura): SENZA restrizioni — fatto. Rifai la prova: deve arrivare e suonare.',
+          );
+          setBatteriaProtettaRapporto(false);
+        }
+      })();
+    });
+    return () => sub.remove();
+  }, [visible, batteriaProtettaRapporto]);
 
   // v4.118: invia una notifica DI PROVA dal server (endpoint esistente,
   // usato finora solo dalla diagnostica web): la prova vera e propria
@@ -276,6 +325,21 @@ export function SettingsModal() {
     // v4.130: gli interruttori che solo Android conosce, letti dal nativo
     // UNA volta per rapporto (null su vecchie copie/iOS: gate silenzioso).
     const statoSistema = await leggiStatoSistemaNotifiche();
+    // v4.131: i tasti rapidi ripartono puliti a ogni prova e appaiono SOLO
+    // se il rapporto nomina l'interruttore loro (batteria protetta; marchi
+    // con filtri propri: realme/OPPO/OnePlus/Xiaomi/Redmi/POCO/Huawei/
+    // Honor/vivo/iQOO — il rapporto v4.130 li nomina nella frase-FACTS).
+    setBatteriaProtettaRapporto(Boolean(statoSistema?.batteriaProtetta));
+    setMostraAvvioAutomatico(
+      Boolean(
+        statoSistema &&
+          (statoSistema.batteriaProtetta ||
+            /realme|oppo|oneplus|xiaomi|redmi|poco|huawei|honor|vivo|iqoo/i.test(
+              statoSistema.fabbrica || '',
+            )),
+      ),
+    );
+    setRigaBatteriaRilettura(null);
     const righe: Array<{ testo: string; forte?: boolean }> = [];
     if (!ultima) {
       righe.push({
@@ -447,6 +511,65 @@ export function SettingsModal() {
         return 'solo sveglie';
       default:
         return 'modalità ignota';
+    }
+  }
+
+  // v4.131: UN TOCCO per l'interruttore che il rapporto ha nominato. La
+  // finestra la mostra ANDROID (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+  // i bottoni "Consenti" / "Non consentire"): l'app non cambia niente da
+  // sola, decide il tocco dell'utente. Su una skin senza la finestra il
+  // nativo apre i dettagli dell'app; se l'app era GIA' libera il rapporto
+  // si aggiorna e il tasto sparisce.
+  async function handleConsentiBatteria() {
+    haptics.tap();
+    setBatteriaInCorso(true);
+    try {
+      const esito = await richiediBatteriaLibera();
+      if (esito === 'libera') {
+        setBatteriaProtettaRapporto(false);
+        setRigaBatteriaRilettura(
+          'Batteria (rilettura): SENZA restrizioni — fatto. Rifai la prova: deve arrivare e suonare.',
+        );
+        toast.success('Batteria già libera', 'Il telefono non limita Portale: rifai la prova.');
+      } else if (esito === 'richiesta') {
+        setRigaBatteriaRilettura(
+          'Batteria (rilettura al rientro): tocca «Consenti» nella finestra di Android…',
+        );
+        toast.info(
+          'Finestra di Android aperta',
+          'Tocca «Consenti»: Portale esce dal risparmio energetico.',
+        );
+      } else if (esito === 'dettagli') {
+        setRigaBatteriaRilettura(
+          'Batteria (rilettura al rientro): apri Batteria → «Senza restrizioni»…',
+        );
+        toast.info('Impostazioni aperte', 'Batteria → «Senza restrizioni», poi torna qui.');
+      } else {
+        toast.warning(
+          'Non aperto',
+          'Strada manuale: Impostazioni → Applicazioni → Portale → Batteria → «Senza restrizioni».',
+        );
+      }
+    } finally {
+      setBatteriaInCorso(false);
+    }
+  }
+
+  // v4.131: la pagina "Avvio automatico" del produttore (realme UI/ColorOS,
+  // OPPO, MIUI, EMUI): l'interruttore che NESSUNA API legge — sul caso
+  // realme Batteria "Senza restrizioni" non basta se l'Avvio automatico
+  // resta chiuso. Se la skin ha spostato la pagina, il fallback apre i
+  // dettagli dell'app (voce Batteria/Avvio automatico dentro).
+  async function handleApriAvvioAutomatico() {
+    haptics.tap();
+    const esito = await apriAvvioAutomatico();
+    if (esito === 'dettagli') {
+      toast.info('Dettagli app aperti', 'Cerca «Batteria» e «Avvio automatico» nella pagina di Portale.');
+    } else if (esito === 'impossibile' || esito === null) {
+      toast.warning(
+        'Non aperto',
+        'Strada manuale: Impostazioni del telefono → cerca «Avvio automatico».',
+      );
     }
   }
 
@@ -770,6 +893,61 @@ export function SettingsModal() {
                   ))}
                 </View>
               )}
+              {/* v4.131: l'interruttore che il rapporto nomina ha il SUO tasto:
+                  "Consenti batteria libera" apre la finestra ufficiale di
+                  Android (decide il tocco dell'utente, mai l'app); "Avvio
+                  automatico" apre la pagina del produttore (realme/OPPO e
+                  compagnia) con fallback ai dettagli dell'app. La rilettura
+                  al rientro aggiorna il rapporto senza rifare la prova. */}
+              {batteriaProtettaRapporto && (
+                <Pressable
+                  onPress={handleConsentiBatteria}
+                  disabled={batteriaInCorso}
+                  style={({ pressed }) => [
+                    styles.tastoRapido,
+                    pressed && styles.testBtnPressed,
+                    batteriaInCorso && { opacity: 0.6 },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Consenti batteria libera"
+                >
+                  <Ionicons name="battery-half-outline" size={18} color={colors.warning} />
+                  <View style={styles.switchText}>
+                    <Text style={[styles.switchTitle, { color: colors.warning }]}>
+                      {batteriaInCorso ? 'Apro Android…' : 'Consenti batteria libera — un tocco'}
+                    </Text>
+                    <Text style={styles.switchSub}>
+                      Finestra di Android: tocca «Consenti»
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+                </Pressable>
+              )}
+              {mostraAvvioAutomatico && (
+                <Pressable
+                  onPress={handleApriAvvioAutomatico}
+                  style={({ pressed }) => [
+                    styles.tastoRapido,
+                    pressed && styles.testBtnPressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Apri la pagina Avvio automatico del telefono"
+                >
+                  <Ionicons name="rocket-outline" size={18} color={colors.primaryText} />
+                  <View style={styles.switchText}>
+                    <Text style={[styles.switchTitle, { color: colors.primaryText }]}>
+                      Apri «Avvio automatico»
+                    </Text>
+                    <Text style={styles.switchSub}>
+                      Il filtro del produttore che il codice non vede
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+                </Pressable>
+              )}
+              {rigaBatteriaRilettura && (
+                <Text style={styles.rigaRilettura}>{rigaBatteriaRilettura}</Text>
+              )}
             </View>
           )}
 
@@ -927,6 +1105,24 @@ const makeStyles = (colors: ThemeColors) =>
       borderColor: colors.danger,
       paddingHorizontal: spacing.md,
     },
+    // v4.131 — tasti rapidi del rapporto (batteria / avvio automatico):
+    // stessa forma della riga permesso negato, in tinta ammonimento (non
+    // pericolo: non c'è niente di rotto, c'è un interruttore da girare).
+    tastoRapido: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      minHeight: 54,
+      borderRadius: 12,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.warning,
+      paddingHorizontal: spacing.md,
+      marginTop: 8,
+    },
+    // v4.131 — la riga della rilettura batteria dopo "Consenti" (stessa
+    // voce del rapporto, staccata dai tasti).
+    rigaRilettura: { ...typography.caption, color: colors.textSecondary, marginTop: 6 },
     // v4.118 — blocco diagnostica + notifica di prova
     diagBox: {
       backgroundColor: colors.surface,
