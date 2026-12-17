@@ -33,7 +33,7 @@
  * Il calcolo del numero sta in badge-conto.ts (file puro, verificato da
  * scripts/test-badge.cjs); qui c'e' solo il ponte verso il telefono.
  */
-import { caricaModuloNotifiche } from './notifiche';
+import { caricaModuloNotifiche, seiSubitoDopoUnaPresentazione } from './notifiche';
 import { contoBadge } from './badge-conto';
 
 export { contoBadge, contoNonLette, MASSIMO_BADGE } from './badge-conto';
@@ -41,6 +41,27 @@ export { contoBadge, contoNonLette, MASSIMO_BADGE } from './badge-conto';
 /**
  * Scrive il numero sul pallino dell'icona. Chiamato dallo store a ogni
  * aggiornamento dei due contatori; mai lanciare errori.
+ *
+ * v4.132 — IL PALLINO A ZERO NON AZZERRA PIU' LA BARRA. Su Android expo
+ * implementa setBadgeCountAsync(0) con NotificationManager.cancelAll()
+ * (sorgente 0.29.14, BadgeHelper.setBadgeCount): fino alla v4.131 OGNI
+ * azzera-pallino cancellava TUTTE le notifiche dell'app ancora in barra.
+ * Il caso reale del 17/12 ore 23:11: la notifica di prova dell'Impostazioni
+ * veniva pubblicata (log "avviso mostrato a app aperta") e CANCELLATA
+ * ~250ms dopo dal pallino che si azzera quando il giro della push aggiornava
+ * i contatori (la push di prova non è un avviso in campanella: il conto
+ * resta 0). Android ha annotato "Cannot find enqueued record for key" e le
+ * statistiche dicevano enqueued 4 / posted 1 / removed 4: tre tentativi,
+ * tre morti premature, il cliente non ha visto NIENTE. Stesso colpo alle
+ * sveglie 08:30 e agli avvisi in barra quando tutto era già letto. La
+ * campanella sembrava funzionare solo perché il suo giro NON aggiorna il
+ * pallino. Da qui: il pallino a zero si azzerra SOLO a barra vuota, e mai
+ * nei 20 secondi dopo una presentazione (seiSubitoDopoUnaPresentazione,
+ * in notifiche.ts: l'avviso appena spinto può non essere ancora visibile
+ * alla lettura della barra — sono i ~250ms del caso reale). Il pallino si
+ * riallinea da solo al giro successivo con la barra vuota (poll dei 30s,
+ * letture in campanella, tocchi sugli avvisi): nessun contatore cambia
+ * semantica, nessuna notifica muore di più.
  */
 export async function aggiornaBadge(
   nNotifiche: number,
@@ -49,15 +70,37 @@ export async function aggiornaBadge(
   try {
     const Notifications = await caricaModuloNotifiche();
     if (!Notifications) return;
-    await Notifications.setBadgeCountAsync(
-      contoBadge(nNotifiche, nMessaggiNonLetti),
+    const conto = contoBadge(nNotifiche, nMessaggiNonLetti);
+    if (conto > 0) {
+      // Numero vero: expo passa da ShortcutBadger (il pallino del launcher)
+      // e NON tocca le notifiche in barra: strada di sempre, sicura.
+      await Notifications.setBadgeCountAsync(conto);
+      return;
+    }
+    // conto === 0: prima di toccare qualsiasi cosa, proteggi la barra.
+    if (seiSubitoDopoUnaPresentazione()) return;
+    const presenti = await Notifications.getPresentedNotificationsAsync().catch(
+      () => null,
     );
+    // null = lettura fallita o non disponibile: sicurezza prima di tutto,
+    // l'azzera riparte al giro dopo.
+    if (presenti === null) return;
+    if (presenti.length > 0) return;
+    // Barra davvero vuota: cancelAll (il "0" di expo) non tocca nulla di
+    // visibile e azzera il pallino su ogni launcher, come sempre.
+    await Notifications.setBadgeCountAsync(0);
   } catch {
     // best-effort: il pallino non puo' mai rompere niente
   }
 }
 
-/** Azzera il pallino (uscita dall'account / cambio account). */
+/**
+ * Azzera il pallino (uscita dall'account / cambio account).
+ * v4.132: qui l'azzera BRUTALE di expo (il "0" = cancelAll) resta VOLUTO:
+ * a cambio account gli avvisi del vecchio non devono restare in barra
+ * (privacy, scelta gia' della v4.126). Il cambio account è l'unico posto
+ * dove cancellare la barra è il comportamento richiesto.
+ */
 export async function svuotaBadge(): Promise<void> {
   try {
     const Notifications = await caricaModuloNotifiche();

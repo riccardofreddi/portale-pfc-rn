@@ -186,6 +186,42 @@ function moduliNativiPresenti(): boolean {
 }
 
 let gestorePronto = false;
+
+// v4.132 — MEMORIA DELL'ULTIMA PRESENTAZIONE. Quando l'app spinge un
+// avviso nella barra (mostraAvvisoLocale, Prova suono, sveglie che
+// scattano, arrivi a app aperta) l'istante viene segnato qui. Serve al
+// pallino dell'icona (badge.ts): SU ANDROID expo implementa
+// setBadgeCountAsync(0) con NotificationManager.cancelAll() (sorgente
+// 0.29.14, BadgeHelper.setBadgeCount) — fino alla v4.131 OGNI
+// azzera-pallino CANCELLAVA TUTTE le notifiche dell'app ancora in barra.
+// Il caso reale del 17/12 ore 23:11: la notifica di prova in Impostazioni
+// veniva pubblicata dall'app (log "avviso mostrato a app aperta") e
+// CANCELLATA ~250ms dopo dal pallino che si azzera quando il giro
+// aggiorna i contatori (la push di prova non è un avviso in campanella:
+// il conto resta 0). Android ha annotato "Cannot find enqueued record for
+// key" e le statistiche dicevano enqueued 4 / posted 1 / removed 4: tre
+// tentativi, tre morti premature. Stesso colpo alle sveglie 08:30 e agli
+// avvisi quando tutto era già letto. La campanella sembrava funzionare
+// solo perché il suo giro NON aggiorna il pallino. Da qui il pallino legge
+// questa memoria: nei 20 secondi dopo una presentazione l'azzera NON
+// parte affatto (v. aggiornaBadge in badge.ts).
+let ultimaPresentazioneMs = 0;
+
+/**
+ * v4.132: true nei 20 secondi dopo l'ultima presentazione — l'avviso è
+ * appena stato spinto in barra e una lettura della barra adesso potrebbe
+ * NON vederlo ancora (la pubblicazione Android passa per una coda interna:
+ * sono esattamente i ~250ms del caso reale). L'azzera-pallino in badge.ts
+ * si ferma finché questa finestra è aperta.
+ */
+export function seiSubitoDopoUnaPresentazione(): boolean {
+  return Date.now() - ultimaPresentazioneMs < 20_000;
+}
+
+/** v4.132: segna adesso come istante dell'ultima presentazione. */
+function segnaPresentazione(): void {
+  ultimaPresentazioneMs = Date.now();
+}
 /**
  * v4.118: memoria dell'ESITO del permesso (prima si ricordava solo CHE
  * era stato chiesto). Con il vecchio flag, un permesso NEGATO alla prima
@@ -323,6 +359,19 @@ export async function preparaNotifiche(): Promise<boolean> {
         }),
       });
       gestorePronto = true;
+      // v4.132: ogni notifica presentata mentre l'app gira aggiorna la
+      // memoria della presentazione — sveglie che scattano comprese: qui
+      // passa TUTTO ciò che expo mostra mentre JavaScript è vivo. Il
+      // listener resta attaccato per tutta la vita del processo di
+      // proposito (memoria globale del modulo, non di una schermata).
+      try {
+        Notifications.addNotificationReceivedListener(() =>
+          segnaPresentazione(),
+        );
+      } catch {
+        // listener non disponibile su questa copia: la memoria resta sui
+        // due punti espliciti (mostraAvvisoLocale e Prova suono)
+      }
     }
 
     // v4.121: il permesso passa dal MUTEX condiviso (assicuraPermessoNotifiche
@@ -610,6 +659,9 @@ export async function mostraAvvisoLocale(
       // di arrivare qui, e MainActivity.kt lo crea a processo avviato.
       trigger: { channelId: CANALE_AVVISI },
     });
+    // v4.132: presentazione riuscita: il pallino non deve potere
+    // cancellarla nei secondi che seguono (v. aggiornaBadge in badge.ts).
+    segnaPresentazione();
     return true;
   } catch {
     return false;
@@ -649,6 +701,9 @@ export async function notificaProvaSuono(): Promise<'ok' | 'no'> {
       },
       trigger: { channelId: CANALE_AVVISI },
     });
+    // v4.132: come sopra: la Prova suono è una presentazione appena
+    // riuscita, protetta dall'azzera-pallino per i prossimi 20 secondi.
+    segnaPresentazione();
     return 'ok';
   } catch {
     return 'no';
