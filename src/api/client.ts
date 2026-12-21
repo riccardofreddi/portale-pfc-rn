@@ -167,7 +167,15 @@ async function apiFetch<T = unknown>(
   }
   pulisci();
 
-  if (path === '/api/auth/login' && res.ok) {
+  // v4.133: il cookie di sessione si salva anche dalle risposte di
+  // /api/auth/me. Dal v4.133 il server RINNOVA il token a ogni apertura
+  // dell'app quando il vecchio ha almeno un giorno di vita: prima questa
+  // risposta poteva portare un Set-Cookie nuovo e l'app lo BUTTAVA (il
+  // salvataggio era solo per il login) - il rinnovo sarebbe valso per il
+  // browser e mai per il telefono, che avrebbe continuato a girare col
+  // cookie vecchio fino alla sua scadenza. La risposta user:null
+  // (sessione scaduta) non porta Set-Cookie: nessun salvataggio spurio.
+  if ((path === '/api/auth/login' || path === '/api/auth/me') && res.ok) {
     const setCookie = res.headers.get('set-cookie');
     if (setCookie) {
       const match = /pfc_session=([^;]+)/.exec(setCookie);

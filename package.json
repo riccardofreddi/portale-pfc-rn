@@ -1,6 +1,6 @@
 {
   "name": "PortalePFCRN",
-  "version": "1.88.34",
+  "version": "1.88.35",
   "private": true,
   "main": "index.js",
   "scripts": {
