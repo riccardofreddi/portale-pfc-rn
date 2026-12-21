@@ -187,4 +187,13 @@ export interface ScadenzaItem {
    * di prima: il recupero parte come sempre).
    */
   pushInviataOggi?: boolean;
+  /**
+   * v4.134: true se il server ha GIÀ consegnato oggi la push di rete
+   * "Scade tra N giorni" dei giorni di piano (registro sveglie: voce
+   * (file, g) 'consegnata' di oggi): il recupero locale del preallarme
+   * perso segna erogato e NON ripete l'avviso (l'utente l'avviso L'HA
+   * avuto dalla rete). Opzionale: un server vecchio non lo manda
+   * (undefined = comportamento di prima: il recupero parte come sempre).
+   */
+  preavvisoConsegnatoOggi?: boolean;
 }

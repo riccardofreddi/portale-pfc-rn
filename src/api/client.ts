@@ -300,6 +300,10 @@ export const api = {
         // oggi? (assente/false = non noto: il recupero locale procede come
         // sempre — mai il silenzio per un campo mancante).
         pushInviataOggi: s.pushInviataOggi === true,
+        // v4.134: la push di rete dei giorni di piano ("Scade tra N giorni")
+        // è già stata consegnata oggi? (registro sveglie; assente = recupero
+        // come sempre).
+        preavvisoConsegnatoOggi: s.preavvisoConsegnatoOggi === true,
       }));
       return { scadenze: mapped };
     },

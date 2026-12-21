@@ -80,6 +80,29 @@
  * arriva a 90 giorni (?giorni=90): le sveglie restano armate anche se il
  * cliente non apre l'app per settimane (prima la lista si fermava alla
  * finestra di preavviso, ~10 giorni).
+ *
+ * v4.134 — I PREALLARMI DIVENTANO CITTADINI DI PRIMA CLASSE (il caso
+ * reale del 21/12/2026: la sveglia delle 08:30 e' arrivata alle 10:50).
+ * Finora i preallarmi "Scade tra N giorni" (giorni di piano 10/3/1 e
+ * anticipo) erano puntati e dimenticati: se Android li perdeva o li
+ * rimandava (restrizioni batteria, v4.130-131), NESSUNA rete li copriva
+ * — ne' il server, la cui push di rete taceva per "sveglia armata", ne'
+ * l'app stessa: il recupero immediato v4.75 esisteva solo per il giorno
+ * stesso. Da oggi:
+ *   - ogni preallarme armato lascia il SUO segnale ARMATO (chiave con il
+ *     suffisso -pN, come il giorno stesso);
+ *   - il momento passato OGGI viene RECUPERATO: se il segno EROGATO non
+ *     c'e' e il vassoio non ha il preallarme (scattato in ritardo ma
+ *     presente), l'avviso esce SUBITO, una volta sola per il suo giorno —
+ *     a meno che la lista non dica preavvisoConsegnatoOggi (la push di
+ *     rete del server e' gia' arrivata: l'utente l'avviso L'HA avuto);
+ *   - l'erogazione (recupero, tocco o vassoio) viene CONFERMATA al server
+ *     col l'id di base: da quella prova la push di rete del giorno di
+ *     piano tace (guardia v4.134 lato server) — un avviso solo, mai il
+ *     doppione sistematico;
+ *   - il tocco su un preallarme (identifier con -pN) copia il segnale
+ *     ARMATO in EROGATO e conferma SOLO nel suo giorno: un vecchio
+ *     preallarme toccato tre giorni dopo non spara la prova di oggi.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -276,30 +299,36 @@ export async function promemoriaAttivi(): Promise<boolean> {
 
 /**
  * v4.76 - L'utente ha VISTO la sveglia: l'ha toccata (apertura dal vassoio).
- * Riceve l'IDENTIFICATIVO della notifica ("pfc-scad-<id scadenza>"): se e'
- * davvero una sveglia scadenze, copia il segnale ARMATO sul segnale EROGATO
- * e la sincronizzazione successiva del giorno di scadenza non ripete
- * l'avviso. Serve da quando la lista scadenze del server include la
- * scadenza per tutto il giorno stesso (v4.76 lato backend): senza questo
- * segno, chi tocca la sveglia e apre l'app riceve subito l'avviso di
- * recupero = doppione. Il valore copiato e' quello di ARMATO (il giorno
- * della scadenza calcolato alla programmazione), cosi' coincide esattamente
- * con il confronto fatto dalla sync. Veloce e locale: nessuna chiamata di
- * rete, nessuna gara con la sync di avvio.
+ * Riceve l'IDENTIFICATIVO della notifica:
+ *   - "pfc-scad-<id>" = sveglia del giorno stesso: copia il segnale ARMATO
+ *     sul segnale EROGATO e conferma al server (comportamento v4.118);
+ *   - "pfc-scad-<id>-pN" (v4.134) = preallarme di piano: stesso copia su
+ *     EROGATO (chiave con il suffisso) e conferma al server SOLO se il
+ *     tocco arriva NEL GIORNO del preallarme: la prova del server
+ *     (allarme_locale_il) deve dire quando l'avviso E' scattato, non
+ *     quando un vecchio avviso e' stato toccato. Senza il suffixo
+ *     gestito qui, il tocco su un preallarme non segnava niente (le
+ *     chiavi '<id>-pN' non erano mai scritte fino alla v4.134).
+ * Veloce e locale: nessuna chiamata di rete bloccante, nessuna gara con
+ * la sync di avvio.
  */
 export async function segnaSvegliaVistaDaNotifica(
   notificaId: string | undefined,
 ): Promise<void> {
   try {
     if (!notificaId || !notificaId.startsWith(PREFISSO_ID)) return;
-    const scadenzaId = notificaId.slice(PREFISSO_ID.length);
-    const armato = await AsyncStorage.getItem(PREFISSO_ARMATO + scadenzaId);
-    if (armato) {
-      await AsyncStorage.setItem(PREFISSO_EROGATO + scadenzaId, armato);
-      // v4.118 — anche il TOCCO della sveglia e' "avviso avuto": dillo al
-      // server (la push di riserva del giorno stesso tace). armato e' il
-      // giorno (YYYY-MM-DD) per cui la sveglia era programmata.
-      confermaAllarmeAlServer(scadenzaId, armato);
+    const resto = notificaId.slice(PREFISSO_ID.length);
+    // v4.134: '<id>-pN' = preallarme; '<id>' = giorno stesso.
+    const preallarme = /-p\d+$/.test(resto);
+    const chiaveSegnale = resto;
+    const idPerServer = resto.replace(/-p\d+$/, '');
+    const armato = await AsyncStorage.getItem(PREFISSO_ARMATO + chiaveSegnale);
+    if (!armato) return;
+    await AsyncStorage.setItem(PREFISSO_EROGATO + chiaveSegnale, armato);
+    if (!preallarme || armato === giornoIso(new Date())) {
+      // giorno stesso: conferma sempre (comportamento v4.118); preallarme:
+      // conferma solo nel SUO giorno (mai la prova di un avviso vecchio).
+      confermaAllarmeAlServer(idPerServer, armato);
     }
   } catch {
     // storage indisponibile: al peggio la sync ripetera' l'avviso una volta
@@ -474,14 +503,20 @@ async function syncPromemoriaScadenze(): Promise<number> {
         const giorno = giornoIso(scade);
         const oggiLocale = giornoIso(adesso);
 
-        // v4.119 (audit) — PREALLARMI (a N giorni, sempre alle 08:30). Solo
-        // se il loro momento è ancora FUTURO: se è passato (scadenza entrata
-        // tardi nella lista, o sync del giorno stesso) si salta e basta:
-        // niente recupero, il giorno stesso ha la sua rete dedicata.
+        // v4.119 (audit) — PREALLARMI (a N giorni, sempre alle 08:30).
         // v4.124 — l'ANTICIPO SCELTO DALLO STUDIO entra lui stesso nei
         // preavvisi (prima solo le tacche fisse 10/3/1: con anticipo 5 il
         // server avvisava a 5 giorni e il telefono taceva fino a 3). Difesa
         // NaN: anticipo non valido = 10 (il default del server).
+        // v4.134 — TRE VIE per ogni preallarme, come per il giorno stesso:
+        //   FUTURO   -> si arma e lascia il segnale ARMATO (chiave '-pN');
+        //   OGGI PAST-> RECUPERO: se non risulta erogato e il vassoio non ce
+        //               l'ha (scattato in ritardo), l'avviso esce SUBITO e
+        //               viene confermato al server (la push di rete tace) —
+        //               prima qui c'era solo `continue`: un preallarme perso
+        //               restava perso, e il server taceva per "sveglia
+        //               armata" (il caso reale del 21/12/2026);
+        //   PASSATO  -> storia: si salta (mai recuperi di giorni vecchi).
         const anticipo =
           Number.isFinite(scadenza.anticipoGiorni) && scadenza.anticipoGiorni > 0
             ? scadenza.anticipoGiorni
@@ -499,8 +534,105 @@ async function syncPromemoriaScadenze(): Promise<number> {
             0,
             0,
           );
-          if (quandoPre.getTime() <= adesso.getTime()) continue;
+          const giornoPre = giornoIso(quandoPre);
           const idPre = `${PREFISSO_ID}${scadenza.id}-p${giorniPrima}`;
+          // chiavi dei segnali: '<id>-pN' (SUFFISSO, senza il prefisso
+          // 'pfc-scad-': le stesse chiavi che il tocco usa in
+          // segnaSvegliaVistaDaNotifica) — il giorno stesso usa '<id>' nudo,
+          // i preallarmi aggiungono solo il suffisso.
+          const suffissoPre = `${scadenza.id}-p${giorniPrima}`;
+          if (quandoPre.getTime() <= adesso.getTime()) {
+            // ---------- v4.134: il momento e' passato ----------
+            if (giornoPre !== oggiLocale) {
+              continue; // giorni vecchi: storia
+            }
+            // 1) avviso gia' EROGATO per il giorno del preallarme? stop.
+            const chiaveErogatoPre = PREFISSO_EROGATO + suffissoPre;
+            const erogatoPre = await AsyncStorage.getItem(chiaveErogatoPre).catch(
+              () => null,
+            );
+            if (erogatoPre === giornoPre) {
+              continue;
+            }
+            // 2) la push di rete del server ha GIA' avvisato oggi
+            //    (preavvisoConsegnatoOggi, campo della lista v4.134)?
+            //    L'utente l'avviso L'HA avuto: segna erogato e tace.
+            if (scadenza.preavvisoConsegnatoOggi === true) {
+              await AsyncStorage.setItem(chiaveErogatoPre, giornoPre).catch(
+                () => {},
+              );
+              console.log(
+                '[SCADENZE-LOCALI] push di rete già consegnata dal server per',
+                scadenza.titolo,
+                '(p' + giorniPrima + '): niente recupero',
+              );
+              continue;
+            }
+            // 3) il vassoio dice se il preallarme e' SCATTATO (Android lo
+            //    ha rimandato e adesso e' davanti all'utente): nessun
+            //    doppione, solo il segno + la conferma al server.
+            let preallarmeNelVassoio = false;
+            try {
+              if (
+                Notifications.getPresentedNotificationsAsync &&
+                typeof Notifications.getPresentedNotificationsAsync === 'function'
+              ) {
+                const presentate = await Notifications.getPresentedNotificationsAsync();
+                preallarmeNelVassoio = presentate.some(
+                  (n: { request?: { identifier?: string } }) =>
+                    n?.request?.identifier === idPre,
+                );
+              }
+            } catch {
+              // Vassoio non leggibile: prosegui col recupero (mai il silenzio).
+            }
+            if (preallarmeNelVassoio) {
+              await AsyncStorage.setItem(chiaveErogatoPre, giornoPre).catch(
+                () => {},
+              );
+              confermaAllarmeAlServer(scadenza.id, giornoPre);
+              console.log(
+                '[SCADENZE-LOCALI] preallarme p' + giorniPrima + ' scattato nel vassoio per',
+                scadenza.titolo,
+                ': nessun doppione',
+              );
+              continue;
+            }
+            // 4) preallarme PERSO: avviso immediato SUBITO, una volta sola
+            //    per il suo giorno, nel canale giusto (v4.126). La conferma
+            //    al server (id di base) e' la prova che fa tacere la push
+            //    di rete (guardia v4.134).
+            try {
+              await Notifications.scheduleNotificationAsync({
+                identifier: idPre,
+                content: {
+                  title:
+                    giorniPrima === 1
+                      ? '⏰ Scade domani'
+                      : `⏰ Scade tra ${giorniPrima} giorni`,
+                  body: `"${scadenza.titolo}" scade il ${scade.toLocaleDateString('it-IT')}. Aprilo dall'archivio.`,
+                  data: dati,
+                },
+                trigger: { channelId: CANALE },
+              });
+              await AsyncStorage.setItem(chiaveErogatoPre, giornoPre).catch(
+                () => {},
+              );
+              confermaAllarmeAlServer(scadenza.id, giornoPre);
+              numero++;
+              console.log(
+                '[SCADENZE-LOCALI] preallarme p' + giorniPrima + ' perso: recupero immediato per',
+                scadenza.titolo,
+              );
+            } catch (errRec) {
+              // il recupero fallito non tocca il giorno stesso né le altre
+              console.log(
+                '[SCADENZE-LOCALI] recupero preallarme p' + giorniPrima + ' non riuscito:',
+                errRec instanceof Error ? errRec.message : errRec,
+              );
+            }
+            continue;
+          }
           try {
             await Notifications.scheduleNotificationAsync({
               identifier: idPre,
@@ -518,6 +650,12 @@ async function syncPromemoriaScadenze(): Promise<number> {
                 channelId: CANALE,
               },
             });
+            // v4.134: anche il preallarme lascia il suo ARMATO (chiave
+            // '<id>-pN' = il giorno per cui e' programmato): senza, il tocco
+            // e il recupero non avrebbero su cosa appoggiare il segno.
+            await AsyncStorage.setItem(PREFISSO_ARMATO + suffissoPre, giornoPre).catch(
+              () => {},
+            );
             desiderati.add(idPre);
             numero++;
           } catch (errPre) {
@@ -727,6 +865,10 @@ async function syncPromemoriaScadenze(): Promise<number> {
     // v4.57 — Pulizia dei segnali vecchi: le scadenze pagate o passate non
     // sono piu' nella lista del server, i loro segnali non servono piu'.
     // v4.75: la pulizia ora copre ENTRAMBI i segnali (armato + erogato).
+    // v4.134: le chiavi dei PREALLARMI ('<id>-pN') valgono come la scadenza
+    // che le porta: la validita' si giudica sull'id DI BASE — prima, col
+    // confronto secco, ogni chiave di preallarme sarebbe stata cancellata
+    // a ogni sync (le chiavi -pN non esistevano ancora: la v4.134 le crea).
     try {
       const validi = new Set(
         scadenze
@@ -741,7 +883,11 @@ async function syncPromemoriaScadenze(): Promise<number> {
             : k.startsWith(PREFISSO_EROGATO)
               ? k.slice(PREFISSO_EROGATO.length)
               : null;
-        return id !== null && !validi.has(id);
+        if (id === null) {
+          return false;
+        }
+        const base = id.replace(/-p\d+$/, '');
+        return !validi.has(base);
       });
       if (daTogliere.length > 0) await AsyncStorage.multiRemove(daTogliere);
     } catch {
