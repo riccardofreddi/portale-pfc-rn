@@ -106,7 +106,9 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 import { api } from '@/api/client';
+import { toast } from '@/components/Toaster';
 import {
   CANALE_AVVISI,
   caricaModuloNotifiche,
@@ -147,6 +149,56 @@ const PREFISSO_EROGATO = '@pfc/prom-scad-erogato/';
  * riprova.
  */
 const giaConfermatiAlServer = new Set<string>();
+
+/**
+ * v4.136 — L'UTENTE E' DENTRO L'APP? Il recupero di un avviso passato
+ * (v4.75 per il giorno stesso, v4.134 per i preallarmi) esce come NOTIFICA
+ * DI SISTEMA anche mentre l'utente sta guardando l'app. Caso reale
+ * 23/12/2026: preallarme p1 consegnato PUNTUALE alle 08:30, l'utente lo
+ * legge e lo svazza, apre l'app alle 09:10: vassoio vuoto (l'unica prova
+ * di consegna era la notifica nel vassoio o il tocco), niente push di rete
+ * (le reti corrono dopo le 10:00 italiane) => il recupero ripeteva l'avviso
+ * = secondo avviso con suono davanti all'utente. Da oggi, se l'app e' in
+ * PRIMO PIANO il recupero NON tocca il vassoio: lascia i SEGNALI IDENTICI
+ * (EROGATO + conferma al server: la sync non ripete e le reti di rete
+ * tacciono) e l'avviso resta un toast leggero dentro l'app, dove le
+ * scadenze sono gia' sullo schermo. Solo un giro SENZA utente (background)
+ * continua a usare la notifica in vassoio: quella resta la rete per
+ * l'utente assente (v4.134 intatta). Stato sconosciuto ('uninitialized',
+ * il cold start) conta come utente presente: un avvio e' comunque un
+ * utente davanti allo schermo.
+ */
+const utentePresente = (): boolean => AppState.currentState !== 'background';
+
+/**
+ * v4.136 — LE PAROLE DELL'AVVISO, in UNA SOLA copia per tutti i punti che
+ * parlano (sveglia armata, recupero immediato, toast). L'utente del
+ * 23/12/2026 ha letto "scade il 24/12/2026" nella sveglia delle 08:30 e
+ * vuole le parole semplici: la sveglia del giorno PRIMA dice "Scadenza
+ * domani", quella del giorno stesso "Scadenza oggi"; per i preallarmi
+ * piu' lontani resta la data (a 10 giorni "domani" non basta). Il testo
+ * viene scritto quando la sveglia viene ARMATA, ma resta GIUSTO comunque:
+ * sono allarmi a data fissa (giorno di scadenza - N giorni, ore 08:30),
+ * il momento in cui scatteranno e' noto al momento dell'armatura, quindi
+ * "domani"/"oggi" sono ancora veri quando l'avviso compare in vassoio.
+ */
+function titoloAvviso(giorniPrima: number): string {
+  if (giorniPrima <= 0) return 'Scadenza oggi';
+  if (giorniPrima === 1) return 'Scadenza domani';
+  return `Scadenza tra ${giorniPrima} giorni`;
+}
+
+/** Il frammento del corpo: "OGGI" / "domani" / "tra N giorni (il 27/12/2026)". */
+function quandoScade(scade: Date, giorniPrima: number): string {
+  if (giorniPrima <= 0) return 'OGGI';
+  if (giorniPrima === 1) return 'domani';
+  return `tra ${giorniPrima} giorni (il ${scade.toLocaleDateString('it-IT')})`;
+}
+
+/** Il corpo standard della notifica: "«titolo» scade domani. Aprilo dall'archivio." */
+function corpoAvviso(titolo: string, scade: Date, giorniPrima: number): string {
+  return `"${titolo}" scade ${quandoScade(scade, giorniPrima)}. Aprilo dall'archivio.`;
+}
 
 /**
  * v4.118 — FEEDBACK fire-and-forget al server: "l'avviso locale per questo
@@ -492,8 +544,8 @@ async function syncPromemoriaScadenze(): Promise<number> {
         const url = urlDaFilePath(scadenza.filePath);
         const dati = url ? { url } : {};
         const contenuto = {
-          title: '⏰ Scadenza oggi',
-          body: `"${scadenza.titolo}" scade OGGI (${scade.toLocaleDateString('it-IT')}). Aprilo dall'archivio.`,
+          title: '⏰ ' + titoloAvviso(0),
+          body: corpoAvviso(scadenza.titolo, scade, 0),
           data: dati,
         };
         const identifier = PREFISSO_ID + scadenza.id;
@@ -602,28 +654,43 @@ async function syncPromemoriaScadenze(): Promise<number> {
             //    per il suo giorno, nel canale giusto (v4.126). La conferma
             //    al server (id di base) e' la prova che fa tacere la push
             //    di rete (guardia v4.134).
+            //    v4.136: utente dentro l'app = NIENTE notifica di sistema
+            //    (il doppione davanti ai suoi occhi, caso 23/12/2026):
+            //    toast in app + SEGNALI IDENTICI (EROGATO + conferma).
             try {
-              await Notifications.scheduleNotificationAsync({
-                identifier: idPre,
-                content: {
-                  title:
-                    giorniPrima === 1
-                      ? '⏰ Scade domani'
-                      : `⏰ Scade tra ${giorniPrima} giorni`,
-                  body: `"${scadenza.titolo}" scade il ${scade.toLocaleDateString('it-IT')}. Aprilo dall'archivio.`,
-                  data: dati,
-                },
-                trigger: { channelId: CANALE },
-              });
+              if (utentePresente()) {
+                try {
+                  toast.info(
+                    titoloAvviso(giorniPrima),
+                    `"${scadenza.titolo}" scade ${quandoScade(scade, giorniPrima)} — avviso del telefono`,
+                  );
+                } catch {
+                  // Il toast non deve mai bloccare i segni (mai il silenzio).
+                }
+                console.log(
+                  '[SCADENZE-LOCALI] preallarme p' + giorniPrima + ' perso: utente dentro app, avviso toast senza notifica per',
+                  scadenza.titolo,
+                );
+              } else {
+                await Notifications.scheduleNotificationAsync({
+                  identifier: idPre,
+                  content: {
+                    title: '⏰ ' + titoloAvviso(giorniPrima),
+                    body: corpoAvviso(scadenza.titolo, scade, giorniPrima),
+                    data: dati,
+                  },
+                  trigger: { channelId: CANALE },
+                });
+                console.log(
+                  '[SCADENZE-LOCALI] preallarme p' + giorniPrima + ' perso: recupero immediato per',
+                  scadenza.titolo,
+                );
+              }
               await AsyncStorage.setItem(chiaveErogatoPre, giornoPre).catch(
                 () => {},
               );
               confermaAllarmeAlServer(scadenza.id, giornoPre);
               numero++;
-              console.log(
-                '[SCADENZE-LOCALI] preallarme p' + giorniPrima + ' perso: recupero immediato per',
-                scadenza.titolo,
-              );
             } catch (errRec) {
               // il recupero fallito non tocca il giorno stesso né le altre
               console.log(
@@ -637,11 +704,8 @@ async function syncPromemoriaScadenze(): Promise<number> {
             await Notifications.scheduleNotificationAsync({
               identifier: idPre,
               content: {
-                title:
-                  giorniPrima === 1
-                    ? '⏰ Scade domani'
-                    : `⏰ Scade tra ${giorniPrima} giorni`,
-                body: `"${scadenza.titolo}" scade il ${scade.toLocaleDateString('it-IT')}. Aprilo dall'archivio.`,
+                title: '⏰ ' + titoloAvviso(giorniPrima),
+                body: corpoAvviso(scadenza.titolo, scade, giorniPrima),
                 data: dati,
               },
               trigger: {
@@ -820,16 +884,40 @@ async function syncPromemoriaScadenze(): Promise<number> {
           // v4.119 (audit): nel canale GIUSTO (prima trigger null = canale
           // di riserva della libreria: silenziando "Avvisi del portale" il
           // recupero non rispettava la scelta dell'utente).
-          await Notifications.scheduleNotificationAsync({
-            identifier,
-            content: contenuto,
-            trigger: { channelId: CANALE },
-          });
-          await AsyncStorage.setItem(chiaveErogato, giorno).catch(() => {});
-          // v4.118: l'avviso di recupero e' erogato ADESSO: feedback al
-          // server, cosi' la sua push di riserva non lo raddoppia.
-          await feedbackSeErogato();
-          numero++;
+          // v4.136: utente dentro l'app = NIENTE notifica di sistema
+          // (stessa dinamica dei preallarmi, caso 23/12/2026 — poteva
+          // ripetersi giovedi' 24/12 col giorno stesso): toast in app +
+          // SEGNALI IDENTICI (EROGATO + feedback al server).
+          if (utentePresente()) {
+            try {
+              toast.info(
+                titoloAvviso(0),
+                `"${scadenza.titolo}" scade ${quandoScade(scade, 0)} — avviso del telefono`,
+              );
+            } catch {
+              // Il toast non deve mai bloccare i segni (mai il silenzio).
+            }
+            await AsyncStorage.setItem(chiaveErogato, giorno).catch(() => {});
+            // v4.118: l'avviso di recupero e' erogato ADESSO: feedback al
+            // server, cosi' la sua push di riserva non lo raddoppia.
+            await feedbackSeErogato();
+            numero++;
+            console.log(
+              '[SCADENZE-LOCALI] sveglia del giorno perso: utente dentro app, avviso toast senza notifica per',
+              scadenza.titolo,
+            );
+          } else {
+            await Notifications.scheduleNotificationAsync({
+              identifier,
+              content: contenuto,
+              trigger: { channelId: CANALE },
+            });
+            await AsyncStorage.setItem(chiaveErogato, giorno).catch(() => {});
+            // v4.118: l'avviso di recupero e' erogato ADESSO: feedback al
+            // server, cosi' la sua push di riserva non lo raddoppia.
+            await feedbackSeErogato();
+            numero++;
+          }
         }
       } catch (err) {
         // v4.116: questa scadenza salta, le altre proseguono.
