@@ -27,6 +27,12 @@ class MainApplication : Application(), ReactApplication {
                 // Android conosce (Non disturbare, silenzioso, volume
                 // notifiche, batteria): vedo DiagnosticaNotifichePackage.
                 add(DiagnosticaNotifichePackage())
+                // v4.138: il ping delle 08:32 (verifica barra + conferma
+                // al server anche a JavaScript morto e utente assente:
+                // senza, la riserva del server e' partita alle 10:05 del
+                // 30/12/2026 come seconda notifica): vedo
+                // AllarmeConfermaPackage.
+                add(AllarmeConfermaPackage())
             }
 
         override fun getJSMainModuleName(): String = "index"

@@ -48,7 +48,9 @@ export type StatoSistemaNotifiche = {
    *  nomi diversi per produttore e la diagnosi li puo' nominare. */
   fabbrica: string;
   modello: string;
-  /** Lettura NATIVA del canale "pfc-alerts-v3" (seconda opinione su expo). */
+  /** Lettura NATIVA del canale "pfc-alerts-v4" (seconda opinione su expo;
+   *  v4.138: prima era v3 — il canale che l'aggiornamento 1.88.37 aveva
+   *  lasciato muto sul telefono dell'utente). */
   canaleEsiste: boolean;
   /** Importanza reale di Android per il canale (0 = NONE, 4 = HIGH...). */
   canaleImportanza: number;

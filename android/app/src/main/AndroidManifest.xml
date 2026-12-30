@@ -117,6 +117,37 @@
         android:value="pfc-alerts-v2"
         tools:replace="android:value" />
 
+      <!-- v4.138: A OGNI AGGIORNAMENTO DELL'APK i canali delle sveglie
+           (v4 nuovo e v3 di transizione) vengono CANCELLATI E RICREATI
+           con le impostazioni garantite, PRIMA ancora che l'utente riapra
+           l'app (o anche se non la riapre): il realme dell'utente tocca
+           le impostazioni a ogni install (v4.131 la batteria; il caso
+           reale del 24/12/2026 e' la sveglia arrivata MUTA dopo
+           l'aggiornamento) e Android congela le impostazioni di un
+           canale alla prima creazione. MY_PACKAGE_REPLACED arriva solo
+           alla nostra app, subito dopo l'install: e' esattamente il
+           momento giusto per risistemare i canali. -->
+      <receiver
+        android:name=".CanaliRinnovatiReceiver"
+        android:exported="false">
+        <intent-filter>
+            <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        </intent-filter>
+      </receiver>
+
+      <!-- v4.138: IL PING DELLE 08:32. Allarme esatto (gli stessi permessi
+           USE_EXACT_ALARM/SCHEDULE_EXACT_ALARM delle sveglie expo) che
+           scatta due minuti dopo ogni sveglia armata: verifica che la
+           notifica sia DAVVERO in barra (titolo e testo esatti) e conferma
+           al server SENZA JavaScript e SENZA l'utente (il caso reale del
+           30/12/2026: sveglia arrivata puntuale, app killata, nessun
+           tocco = nessuna conferma = push di riserva alle 10:05 come
+           seconda notifica). exported="false": solo noi lo chiamiamo,
+           via intent esplicito (PendingIntent dell'AlarmManager). -->
+      <receiver
+        android:name=".ConfermaAllarmeReceiver"
+        android:exported="false" />
+
       <!-- v4.120: STESSO LOGO anche per le notifiche LOCALI di
            expo-notifications (arrivi a app APERTA, preallarmi
            "Scade tra N giorni", sveglia "Scade OGGI", recupero).

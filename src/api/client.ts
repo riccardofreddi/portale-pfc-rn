@@ -544,8 +544,9 @@ export const api = {
       token: string,
       device: string,
       // v4.127: il canale Android che QUESTA app ha creato
-      // ('pfc-alerts-v3', vedi CANALE_AVVISI in lib/notifiche). Il server
-      // lo annota nel campo "device" ('Android/av3') e da quel giro
+      // ('pfc-alerts-v4' dalla v4.138, prima 'pfc-alerts-v3': vedi
+      // CANALE_AVVISI in lib/notifiche). Il server lo annota nel campo
+      // "device" ('Android/av4', prima 'Android/av3') e da quel giro
       // consegna le push FCM per questo telefono (di prova e quelle vere)
       // sul canale che il telefono sa suonare, invece del vecchio
       // 'pfc-alerts-v2' congelato muto su alcuni telefoni.

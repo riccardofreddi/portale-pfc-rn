@@ -68,6 +68,26 @@ class MainActivity : ReactActivity() {
      * notificaDownload, rimossa come codice morto in v4.118).
      * deleteNotificationChannel su un canale inesistente e' un no-op
      * silenzioso, quindi nessun problema sulle copie pulite.
+     *
+     * v4.138 — NASCE "pfc-alerts-v4" (e v3 resta vivo solo per la
+     * transizione). CASO REALE del 24/12/2026: sveglia delle 08:30
+     * arrivata PUNTUALE e col testo giusto ma MUTA, primo mattino dopo
+     * l'aggiornamento 1.88.37. Il realme dell'utente riarma le
+     * restrizioni batteria a OGNI installazione di un APK (v4.131) e
+     * dopo l'aggiornamento puo' toccare anche i canali notifiche; Android
+     * congela le impostazioni alla prima creazione, quindi nessun create
+     * successivo puo' risistemare v3. La difesa e' l'ID NUOVO: v4 non
+     * esiste ancora su NESSUN telefono, quindi nasce SEMPRE con le
+     * impostazioni scritte qui (importanza alta, vibrazione, suono
+     * esplicito). Il canale v3 viene ANCORA creato (create su esistente
+     * = no-op) per la transizione: le sveglie armate dalle versioni
+     * precedenti puntano ancora a v3 e fino alla prima sync dell'app
+     * aggiornata devono trovare il canale esistente. Una volta che
+     * l'app e' aggiornata e ha riarato tutto su v4, JavaScript cancella
+     * v3 (resto morto). La stessa coppia v4+v3 viene inoltre CANCELLATA
+     * E RICREATA a OGNI aggiornamento dell'APK da
+     * CanaliRinnovatiReceiver.kt (MY_PACKAGE_REPLACED): e' lo strato che
+     * copre anche chi aggiorna e non riapre l'app.
      */
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -80,8 +100,28 @@ class MainActivity : ReactActivity() {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
 
-            // v4.126 — canale nuovo, impostazioni garantite (sveglie + avvisi
-            // mostrati dall'app). Nasce QUI prima ancora che JavaScript parta.
+            // v4.138 — CANALE NUOVO DELLE SVEGLIE (v4). Nasce QUI prima
+            // ancora che JavaScript parta, con le stesse impostazioni
+            // garantite di v3: importanza alta, vibrazione, luce e suono
+            // ESPLICITO del telefono. Nessun telefono lo ha ancora: nasce
+            // sempre esattamente cosi'.
+            val canaleAvvisiV4 = NotificationChannel(
+                "pfc-alerts-v4",
+                "Avvisi e sveglie del telefono",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Sveglie delle scadenze (08:30) e avvisi mostrati dall'app"
+                enableVibration(true)
+                enableLights(true)
+                setSound(suonoAvvisi, attributiSuono)
+            }
+            notificationManager?.createNotificationChannel(canaleAvvisiV4)
+
+            // v4.126 — canale v3 (TRANSIZIONE v4.138): le sveglie armate
+            // dalle versioni precedenti puntano ancora a "pfc-alerts-v3";
+            // finche' l'app aggiornata non riarma tutto su v4, il canale
+            // deve ESISTERE (create su esistente = no-op silenzioso).
+            // JavaScript lo cancella al primo giro dopo l'aggiornamento.
             val canaleAvvisi = NotificationChannel(
                 "pfc-alerts-v3",
                 "Avvisi e sveglie del telefono",

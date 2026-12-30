@@ -156,8 +156,9 @@ class DiagnosticaNotificheModule(reactContext: ReactApplicationContext) :
 
                 // Lettura NATIVA del canale degli avvisi (seconda opinione
                 // sulla lettura di expo; API 26+: sotto, campi null).
+                // v4.138: il canale delle sveglie ora e' "pfc-alerts-v4".
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    val canale = nm.getNotificationChannel("pfc-alerts-v3")
+                    val canale = nm.getNotificationChannel("pfc-alerts-v4")
                     putBoolean("canaleEsiste", canale != null)
                     putInt(
                         "canaleImportanza",

@@ -107,7 +107,15 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
-import { api } from '@/api/client';
+import { api, __internal } from '@/api/client';
+// v4.138: la porta JS verso il ping nativo delle 08:32 (verifica barra +
+// conferma al server anche a JavaScript morto e utente assente).
+import {
+  cancellaConfermaAllarme,
+  cancellaTutteConferme,
+  programmaConfermaAllarme,
+  svegliaScattataNativa,
+} from '@/lib/allarme-conferma';
 import { toast } from '@/components/Toaster';
 import {
   CANALE_AVVISI,
@@ -169,6 +177,120 @@ const giaConfermatiAlServer = new Set<string>();
  * utente davanti allo schermo.
  */
 const utentePresente = (): boolean => AppState.currentState !== 'background';
+
+/**
+ * v4.138 — LA CONFERMA CHE NON HA BISOGNO DI NESSUNO (due strati).
+ *
+ * Il caso reale del 30/12/2026: sveglia delle 08:30 arrivata PUNTUALE in
+ * barra, il telefono non apre l'app e non tocca niente (il realme l'aveva
+ * killata di notte): nessun JavaScript vivo = nessun segno EROGATO =
+ * nessuna conferma al server, e alle 10:05 la push di riserva e' partita
+ * UGUALE: seconda notifica davanti all'utente. Finora la conferma
+ * (allarme_locale_il) esisteva SOLO a app aperta o al tocco: il buco era
+ * esattamente "la sveglia e' arrivata e l'utente non ha fatto niente",
+ * il caso PIU' COMUNE di tutti.
+ *
+ * STRATO 1 (nativo, funziona a JavaScript morto): per ogni sveglia armata
+ * il modulo AllarmeConferma mette un allarme esatto a DUE MINUTI dalla
+ * sveglia (stesso AlarmManager delle sveglie expo, stessi permessi, il
+ * ping sopravvive al processo killato). Al momento giusto il receiver
+ * nativo VERIFICA che la notifica sia DAVVERO in barra (titolo e corpo
+ * esatti) e SOLO allora scrive il segno "scattato" e conferma al server
+ * (POST col cookie passato all'armatura). Notifica NON in barra = nessuna
+ * conferma: la riserva del server resta la rete di sicurezza (mai il
+ * silenzio, principio v4.118 intatto — se Android perde la sveglia, la
+ * riserva DEVE parlare).
+ *
+ * STRATO 2 (JavaScript vivo, listener sotto): se il processo e' vivo
+ * quando la sveglia scatta, l'evento di ricezione segna EROGATO e
+ * conferma SUBITO, senza aspettare tocco o sync.
+ *
+ * Il ritardo di 2 minuti: tempo per dare all'Android il momento per
+ * pubblicare la notifica (il ping e la sveglia scattano da due allarmi
+ * distinti: senza gap il ping potrebbe guardare la barra PRIMA della
+ * pubblicazione e perdere la prova). E' una finestra di svaz
+ * accettabile: chi svazza entro 2 minuti dall'avviso e poi non apre
+ * l'app mai riceve la riserva alle 10:05 come sempre (al peggio un
+ * doppione, mai il silenzio).
+ */
+const RITARDO_CONFERMA_MS = 120_000;
+
+/** Il codice del ping: lo stesso dei segnali ARMATO/EROGATO ('id' o 'id-pN'). */
+const idBasePing = (codice: string): string => codice.replace(/-p\d+$/, '');
+
+/**
+ * Arma il ping nativo per una sveglia appena programmata. Best-effort
+ * totale: se il modulo nativo manca (copie vecchie) o fallisce, la
+ * conferma resta a tocco/sync/riserva come per il passato.
+ */
+async function armaConfermaNativa(
+  codice: string,
+  momentoMs: number,
+  titolo: string,
+  testo: string,
+  giorno: string,
+): Promise<void> {
+  try {
+    const cookie = await api.documenti.sessionCookieHeader();
+    await programmaConfermaAllarme({
+      codice,
+      quandoMs: momentoMs,
+      titolo,
+      testo,
+      giorno,
+      url: `${__internal.API_BASE_URL}/api/documenti/scadenza/allarme-confermato`,
+      cookie,
+      corpo: JSON.stringify({ scadenzaId: idBasePing(codice) }),
+    });
+  } catch {
+    // mai un errore: il ping e' una rete in piu', non un rischio
+  }
+}
+
+/**
+ * v4.138 — STRATO 2: se il processo e' VIVO quando la sveglia scatta (app
+ * in background), expo consegna l'evento di ricezione qui: la sveglia
+ * erogata viene segnata EROGATO e confermata al server SUBITO (prima il
+ * listener v4.132 aggiornava solo la memoria della presentazione e la
+ * conferma restava al tocco o al prossimo sync: a 08:30 vivo ma
+ * "app in fondo" la conferma non partiva e la riserva parlava alle
+ * 10:05). Un listener per sessione, registrato al primo giro della sync
+ * (modulo carico e permesso c'e': il giro stesso lo garantisce).
+ */
+let listenerSveglieErogateRegistrato = false;
+
+function registraListenerSveglieErogate(): void {
+  if (listenerSveglieErogateRegistrato) return;
+  listenerSveglieErogateRegistrato = true;
+  void (async () => {
+    try {
+      const Notifications = await caricaModuloNotifiche();
+      if (
+        !Notifications ||
+        typeof Notifications.addNotificationReceivedListener !== 'function'
+      ) {
+        return;
+      }
+      Notifications.addNotificationReceivedListener(
+        (n: { request?: { identifier?: string } }) => {
+          try {
+            const id = n?.request?.identifier;
+            if (id && id.startsWith(PREFISSO_ID)) {
+              // stessa strada del tocco (v4.118/v4.134): ARMATO -> EROGATO
+              // e conferma al server (id di base, solo nel giorno del
+              // preallarme). Dedup interna: mai un secondo POST.
+              void segnaSvegliaVistaDaNotifica(id);
+            }
+          } catch {
+            // il listener non puo' mai lanciare: i segni sono al sicuro
+          }
+        },
+      );
+    } catch {
+      // modulo assente: il tocco e la sync restano le vie di sempre
+    }
+  })();
+}
 
 /**
  * v4.136 — LE PAROLE DELL'AVVISO, in UNA SOLA copia per tutti i punti che
@@ -292,6 +414,9 @@ export async function cancellaPromemoriaLocali(): Promise<void> {
         }
       }
     }
+    // v4.138: e anche i ping nativi scendono tutti (privacy: le conferme
+    // appartengono all'account che era dentro prima).
+    await cancellaTutteConferme();
   } catch {
     // storage/libreria indisponibile: niente da fare qui
   }
@@ -479,6 +604,11 @@ export function aggiornaPromemoriaScadenze(): Promise<number> {
 
 async function syncPromemoriaScadenze(): Promise<number> {
   try {
+    // v4.138: il listener delle sveglie erogate (STRATO 2 della conferma:
+    // processo vivo allo scatto = segno EROGATO e conferma SUBITO).
+    // Una sola registrazione per sessione, best-effort.
+    registraListenerSveglieErogate();
+
     // Gate silenzioso + permessi + canale (idempotente).
     const Notifications = await caricaModuloNotifiche();
     if (!Notifications) return 0;
@@ -497,6 +627,9 @@ async function syncPromemoriaScadenze(): Promise<number> {
         }
       }
       console.log('[SCADENZE-LOCALI] promemoria SPENTI da Impostazioni: 0 schedulati');
+      // v4.138: e anche i ping nativi scendono (l'interruttore comanda
+      // TUTTO: sveglie expo e conferme native sono una cosa sola).
+      await cancellaTutteConferme();
       return 0;
     }
 
@@ -604,6 +737,27 @@ async function syncPromemoriaScadenze(): Promise<number> {
               () => null,
             );
             if (erogatoPre === giornoPre) {
+              continue;
+            }
+            // 1.5) v4.138 — IL SEGNO NATIVO (STRATO 1): il ping delle 08:32
+            //      ha scritto "scattato" DOPO aver visto la notifica DAVVERO
+            //      in barra (verifica in Kotlin, funziona a JavaScript
+            //      morto e utente assente: caso reale del 30/12/2026).
+            //      L'avviso l'utente L'HA avuto: segni identici, nessun
+            //      recupero immediato che lo raddoppierebbe.
+            const scattatoNatPre = await svegliaScattataNativa(suffissoPre).catch(
+              () => null,
+            );
+            if (scattatoNatPre === giornoPre) {
+              await AsyncStorage.setItem(chiaveErogatoPre, giornoPre).catch(
+                () => {},
+              );
+              confermaAllarmeAlServer(scadenza.id, giornoPre);
+              console.log(
+                '[SCADENZE-LOCALI] conferma nativa del ping per',
+                scadenza.titolo,
+                '(p' + giorniPrima + '): avviso erogato in barra, nessun recupero',
+              );
               continue;
             }
             // 2) la push di rete del server ha GIA' avvisato oggi
@@ -721,6 +875,17 @@ async function syncPromemoriaScadenze(): Promise<number> {
               () => {},
             );
             desiderati.add(idPre);
+            // v4.138 — IL PING NATIVO (STRATO 1 della conferma): scatta
+            // DUE MINUTI dopo la sveglia, verifica la barra in Kotlin
+            // (titolo e corpo esatti: la copia del testo v4.136) e conferma
+            // al server anche a JavaScript morto e utente assente.
+            await armaConfermaNativa(
+              suffissoPre,
+              quandoPre.getTime() + RITARDO_CONFERMA_MS,
+              '⏰ ' + titoloAvviso(giorniPrima),
+              corpoAvviso(scadenza.titolo, scade, giorniPrima),
+              giornoPre,
+            );
             numero++;
           } catch (errPre) {
             // Un preallarme fallito non tocca né il giorno stesso né le altre
@@ -785,6 +950,18 @@ async function syncPromemoriaScadenze(): Promise<number> {
           // persa, la rete di sicurezza del ramo qui sotto la ripara.
           await AsyncStorage.setItem(chiaveArmato, giorno).catch(() => {});
           desiderati.add(identifier);
+          // v4.138 — IL PING NATIVO (STRATO 1 della conferma), come per i
+          // preallarmi: alle 08:32 il receiver nativo verifica la barra e
+          // conferma al server senza JavaScript e senza l'utente (il caso
+          // reale del 30/12/2026: sveglia puntuale, app killata, nessun
+          // tocco = nessuna conferma = seconda notifica alle 10:05).
+          await armaConfermaNativa(
+            scadenza.id,
+            quando.getTime() + RITARDO_CONFERMA_MS,
+            contenuto.title,
+            corpoAvviso(scadenza.titolo, scade, 0),
+            giorno,
+          );
           numero++;
         } else {
           // v4.75 — IL BUCO CHIUSO. Il momento e' gia' passato ma la scadenza
@@ -823,6 +1000,25 @@ async function syncPromemoriaScadenze(): Promise<number> {
             // v4.118: l'avviso e' stato avuto in un giro precedente di
             // oggi: confermalo al server (una volta sola per sessione).
             await feedbackSeErogato();
+            continue;
+          }
+
+          // v4.138 — IL SEGNO NATIVO (STRATO 1): il ping delle 08:32 ha
+          // visto la notifica DAVVERO in barra (verifica in Kotlin, titolo
+          // e corpo esatti, a JavaScript morto e utente assente: il caso
+          // reale del 30/12/2026). L'avviso e' stato AVUTO: segni
+          // identici (EROGATO + conferma) e NESSUN recupero immediato.
+          const scattatoNatOggi = await svegliaScattataNativa(scadenza.id).catch(
+            () => null,
+          );
+          if (scattatoNatOggi === giorno) {
+            await AsyncStorage.setItem(chiaveErogato, giorno).catch(() => {});
+            confermaAllarmeAlServer(scadenza.id, giorno);
+            console.log(
+              '[SCADENZE-LOCALI] conferma nativa del ping per',
+              scadenza.titolo,
+              ': avviso erogato in barra, nessun recupero',
+            );
             continue;
           }
 
@@ -944,6 +1140,11 @@ async function syncPromemoriaScadenze(): Promise<number> {
           await Notifications.cancelScheduledNotificationAsync(
             notifica.identifier,
           ).catch(() => {});
+          // v4.138: il ping nativo di questa sveglia non serve piu'
+          // (pagata, erogata, sparita): giu' come la sveglia.
+          await cancellaConfermaAllarme(
+            notifica.identifier.slice(PREFISSO_ID.length),
+          );
         }
       }
     } catch {

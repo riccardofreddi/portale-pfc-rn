@@ -115,6 +115,22 @@ import { requireOptionalNativeModule } from 'expo-modules-core';
 // v4.124: il permesso delle PUSH FCM non deve dipendere dai moduli expo:
 // se il gate v3.4 è chiuso, Firebase chiede il permesso da solo.
 import messaging from '@react-native-firebase/messaging';
+// v4.138: la memoria della versione installata (per la ricreazione del
+// canale dopo un aggiornamento) e la versione vera del telefono.
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import Constants from 'expo-constants';
+import * as Application from 'expo-application';
+// v4.138: l'identita' del canale vive in un modulo PURO (canale-avvisi.ts),
+// verificato in CI da node (scripts/test-canale.cjs) come badge-conto.ts.
+import {
+  CANALE_AVVISI,
+  CANALE_AVVISI_PRECEDENTE,
+  CHIAVE_VERSIONE_CANALE,
+  serveRicreazioneCanale,
+} from './canale-avvisi';
+// Chi importava il canale da qui (scadenze-locali, push, campanella)
+// continua a importarlo da qui: e' la stessa costante.
+export { CANALE_AVVISI };
 
 type ModuloNotifiche = typeof import('expo-notifications');
 
@@ -128,8 +144,18 @@ type ModuloNotifiche = typeof import('expo-notifications');
  * via per garantire le impostazioni giuste su OGNI telefono, anche dove il
  * vecchio canale e' nato con una versione vecchia dell'app o e' stato
  * toccato a mano in Impostazioni.
+ *
+ * v4.138 — da 'pfc-alerts-v3' a 'pfc-alerts-v4' (l'ID e la politica di
+ * ricreazione dopo un aggiornamento vivono in canale-avvisi.ts): il caso
+ * reale del 24/12/2026, sveglia delle 08:30 arrivata PUNTUALE ma MUTA al
+ * primo mattino dopo l'aggiornamento 1.88.37. Il realme dell'utente
+ * riarma le restrizioni batteria a ogni installazione (v4.131) e dopo
+ * l'aggiornamento puo' toccare anche i canali; Android congela le
+ * impostazioni al primo create, quindi nessuna riparazione successiva
+ * con lo STESSO id garantisce piu' niente: si passa a un id che sul
+ * telefono non esiste, e dopo ogni aggiornamento il canale viene
+ * cancellato e ricreato DA ZERO (blocco piu' sotto).
  */
-export const CANALE_AVVISI = 'pfc-alerts-v3';
 
 /**
  * I 12 moduli nativi che la libreria notifiche richiede APPENA viene
@@ -411,6 +437,56 @@ export async function preparaNotifiche(): Promise<boolean> {
       importance: Notifications.AndroidImportance.HIGH,
     });
 
+    // v4.138 — AGGIORNAMENTO APPENA FATTO = NON CI SI FIDA. Il caso reale
+    // del 24/12/2026: sveglia muta al primo mattino dopo l'aggiornamento
+    // 1.88.37. Il realme riarma le restrizioni batteria a ogni install
+    // (v4.131) e puo' toccare anche i canali; Android congela le
+    // impostazioni al primo create, quindi la lettura puo' dire "sano"
+    // mentre il telefono suona diversamente. Se la versione installata e'
+    // cambiata, il canale viene CANCELLATO e RICREATO da zero QUI, prima
+    // che la sync riarmi le sveglie: tutte nascono sul canale fresco, con
+    // le impostazioni garantite. Il canale vecchio (v3) viene cancellato:
+    // resta solo ai telefoni ancora su versioni vecchie dell'app (uno:
+    // questo, che si aggiorna in serata). Gli avvisi vechi ancora in
+    // vassoio sul canale cancellato spariscono: erano gli avvisi muti.
+    try {
+      const versioneAttuale =
+        Application.nativeApplicationVersion ??
+        Constants.expoConfig?.version ??
+        'sconosciuta';
+      const versioneSalvata = await AsyncStorage.getItem(
+        CHIAVE_VERSIONE_CANALE,
+      ).catch(() => null);
+      if (serveRicreazioneCanale(versioneSalvata, versioneAttuale)) {
+        await Notifications.deleteNotificationChannelAsync(CANALE_AVVISI);
+        await Notifications.deleteNotificationChannelAsync(
+          CANALE_AVVISI_PRECEDENTE,
+        );
+        await Notifications.setNotificationChannelAsync(CANALE_AVVISI, {
+          name: 'Avvisi e sveglie del telefono',
+          description:
+            "Sveglie delle scadenze (08:30) e avvisi mostrati dall'app",
+          importance: Notifications.AndroidImportance.HIGH,
+        });
+        await AsyncStorage.setItem(CHIAVE_VERSIONE_CANALE, versioneAttuale).catch(
+          () => {},
+        );
+        // Il rapporto della campanella lo racconta ("l'app l'ha
+        // risistemato da sola"): e' esattamente quello che e' successo.
+        riparazioneDaSegnalare = true;
+        console.log(
+          '[NOTIFICHE] nuova versione (' +
+            (versioneSalvata ?? 'mai vista') +
+            ' -> ' +
+            versioneAttuale +
+            '): canale degli avvisi cancellato e ricreato da zero (v4.138)',
+        );
+      }
+    } catch {
+      // La ricreazione dopo aggiornamento non deve mai bloccare il resto
+      // (permesso, canale v2, categoria): al peggio resta la v4.129.
+    }
+
     // v4.129: VERIFICA E RIPARAZIONE del canale degli avvisi. Android
     // CONGELA le impostazioni di un canale alla sua PRIMA creazione: se
     // sul telefono il canale e' stato SPENTO (toccato a mano nelle
@@ -425,7 +501,7 @@ export async function preparaNotifiche(): Promise<boolean> {
     const statoCanale = await garantisciCanaleAvvisi();
     if (statoCanale.sistemato) {
       console.log(
-        '[NOTIFICHE] canale pfc-alerts-v3 spento/muto: cancellato e ricreato con impostazioni garantite',
+        '[NOTIFICHE] canale pfc-alerts-v4 spento/muto: cancellato e ricreato con impostazioni garantite',
       );
     }
 
@@ -473,7 +549,7 @@ export async function preparaNotifiche(): Promise<boolean> {
  * il cliente NON vedeva NIENTE e NON sentiva NIENTE. La diagnosi ha
  * trovato il buco: "mostrata" significa solo che expo ha CREATO la
  * notifica (scheduleNotificationAsync risolto true); che Android la
- * abbia accettata nessuno lo verificava. Se il canale "pfc-alerts-v3"
+ * abbia accettata nessuno lo verificava. Se il canale "pfc-alerts-v4"
  * sul telefono è SPENTO o muto (le impostazioni di un canale sono
  * CONGELATE alla prima creazione: v4.126), NotificationManager.notify()
  * non fa NIENTE — niente barra, niente suono, niente errore — e il
