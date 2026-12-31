@@ -22,8 +22,14 @@
  * (apriAvvioAutomatico). Nessuna impostazione cambia da sola: decide
  * sempre il tocco dell'utente su una finestra DI ANDROID.
  *
- * ZERO scritture dietro le spalle: il modulo nativo non cambia alcuna
- * impostazione del telefono, apre pagine e legge, basta.
+ * ZERO scritture dietro le spalle, CON UN'ECCEZIONE voluta e limitata
+ * (v4.140): ricreaCanaliSveglieNative tocca SOLO i canali che l'app
+ * possiede ("pfc-alerts-v4" cancellato e ricreato col suono esplicito,
+ * "pfc-alerts-v3" creato SOLO se manca — mai cancellato: e' la rete
+ * delle sveglie orfane, caso reale del 31/12/2026). E' lo stesso gesto
+ * che MainActivity compie a ogni processo, reso chiamabile a JS vivo:
+ * senza di lui, l'unica riparazione JS possibile nasceva MUTA (expo
+ * senza campo sound) e Android la congelava.
  */
 import { NativeModules } from 'react-native';
 
@@ -66,6 +72,10 @@ type ModuloDiagnostica = {
   // queste funzioni restano null senza mai lanciare errori).
   apriBatteria?: () => Promise<string>;
   apriAvvioAutomatico?: () => Promise<string>;
+  // v4.140: presente SOLO nelle app compilate con la v4.140 (il gate
+  // sotto controlla il metodo: su copie precedenti resta assente e il
+  // chiamante fa la sua riparazione expo di riserva, mai un errore).
+  ricreaCanaliSveglie?: () => Promise<boolean>;
 };
 
 /** Esito di richiediBatteriaLibera (vedi il commento della funzione). */
@@ -177,6 +187,34 @@ export async function apriAvvioAutomatico(): Promise<EsitoAvvio | null> {
     return null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * v4.140 — LA RIPARAZIONE NATIVA DEI CANALI DELLE SVEGLIE, a JS vivo.
+ *
+ * true: il nativo ha cancellato/ricreato "pfc-alerts-v4" col suono
+ * ESPLICITO del telefono e, se mancava, ha creato "pfc-alerts-v3" sano.
+ * false: modulo o metodo assente (copie precedenti, iOS), nativo che
+ * rifiuta o errore — il chiamante fa la sua strada expo di riserva.
+ * MAI un errore a valle (regola v3.4).
+ *
+ * Perche' serve il nativo: le create di expo SENZA il campo sound nascono
+ * canali MUTE e Android congela le impostazioni alla prima creazione — la
+ * ricreazione JS della v4.138 aveva quindi sostituito il canale sano con
+ * uno muto, e cancellando v3 aveva lasciato le sveglie armate puntate a un
+ * canale che non esisteva piu' (sveglia delle 08:30 caduta nel vuoto il
+ * 31/12/2026). Solo il nativo scrive il suono come MainActivity.kt.
+ */
+export async function ricreaCanaliSveglieNative(): Promise<boolean> {
+  const modulo = prendiModulo();
+  if (!modulo || typeof modulo.ricreaCanaliSveglie !== 'function') {
+    return false;
+  }
+  try {
+    return (await modulo.ricreaCanaliSveglie()) === true;
+  } catch {
+    return false;
   }
 }
 

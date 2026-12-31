@@ -6,7 +6,9 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -84,6 +86,17 @@ import com.facebook.react.bridge.WritableNativeMap
  * - Letture sempre, DECISIONI mai: i due metodi nuovi aprono pagine e
  *   finestre di sistema; nessun interruttore cambia senza il tocco
  *   dell'utente su una finestra DI ANDROID.
+ *
+ * v4.140 — UNA SOLA SCRITTURA, su un canale CHE E' DELL'APP: ricrea-
+ * CanaliSveglie (richiesto dal JavaScript col suo gate). E' lo stesso
+ * gesto che MainActivity.kt compie a ogni processo, qui chiamabile a
+ * JS vivo: cancella e ricrea "pfc-alerts-v4" col suono ESPLICITO del
+ * telefono e, se manca, crea "pfc-alerts-v3" sano. Perche' NATIVO:
+ * le create di expo senza il campo sound nascono MUTE (e Android
+ * congela: il caso 31/12/2026 — la ricreazione JS della v4.138 aveva
+ * lasciato il canale senza suono e, cancellando v3, aveva lasciato le
+ * sveglie armate puntate a un canale che non esisteva piu'). Il canale
+ * v3 NON viene MAI cancellato qui: e' la rete delle sveglie orfane.
  */
 class DiagnosticaNotificheModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -306,6 +319,92 @@ class DiagnosticaNotificheModule(reactContext: ReactApplicationContext) :
             promise.resolve("dettagli")
         } catch (e: Exception) {
             promise.resolve("impossibile")
+        }
+    }
+
+    /**
+     * v4.140 — LA RIPARAZIONE NATIVA DEI CANALI DELLE SVEGLIE.
+     *
+     * Chiamata dal JavaScript (gate diagnostica-notifiche.ts) in DUE punti:
+     * preparaNotifiche quando la versione installata e' cambiata (aggiorna-
+     * mento appena fatto: uno NON si fida, v4.131) e garantisciCanaleAvvisi
+     * quando il canale letto risulta assente, spento o MUTO.
+     *
+     * Cosa fa (idempotente, senza UI, senza permessi):
+     * - "pfc-alerts-v4": CANCELLATO E RICREATO con importanza alta, vibrazione,
+     *   luce e suono ESPLICITO (RingtoneManager TYPE_NOTIFICATION, identico a
+     *   MainActivity.kt e a CanaliRinnovatiReceiver.kt). Solo il nativo puo'
+     *   scrivere il suono: la create di expo senza il campo sound nasce muta
+     *   e Android congela (il caso reale del 31/12/2026: la ricreazione JS
+     *   della v4.138 aveva sostituito il canale sano con uno muto).
+     * - "pfc-alerts-v3": NON VIENE MAI CANCELLATO. Se manca viene CREATO sano
+     *   (stesse impostazioni); se esiste resta com'e'. Motivo: le sveglie
+     *   armate dalle versioni precedenti — o rimaste orfane di una
+     *   sincronizzazione interrotta — puntano ancora a v3, e Android
+     *   LASCIA CADERE IN SILENZIO le notifiche su un canale che non esiste
+     *   (il caso reale del 31/12/2026: sveglia delle 08:30 mai comparsa).
+     * - Nessun altro canale si tocca ("pfc-alerts-v2" resta intatto: le push
+     *   del server a app chiusa lo usano).
+     *
+     * Risponde true se il giro e' arrivato in fondo, false su ogni problema
+     * (regola del modulo: mai un errore al ponte; il JS gestisce false come
+     * "fai la tua riparazione di riserva").
+     */
+    @ReactMethod
+    fun ricreaCanaliSveglie(promise: Promise) {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                promise.resolve(false)
+                return
+            }
+            val nm = reactApplicationContext
+                .getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm == null) {
+                promise.resolve(false)
+                return
+            }
+            val suonoAvvisi =
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val attributiSuono = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            try {
+                nm.deleteNotificationChannel("pfc-alerts-v4")
+            } catch (_: Exception) {
+            }
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    "pfc-alerts-v4",
+                    "Avvisi e sveglie del telefono",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Sveglie delle scadenze (08:30) e avvisi mostrati dall'app"
+                    enableVibration(true)
+                    enableLights(true)
+                    setSound(suonoAvvisi, attributiSuono)
+                },
+            )
+
+            // v3: crea-se-assente, MAI cancella (la rete delle sveglie orfane).
+            if (nm.getNotificationChannel("pfc-alerts-v3") == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        "pfc-alerts-v3",
+                        "Avvisi e sveglie del telefono",
+                        NotificationManager.IMPORTANCE_HIGH,
+                    ).apply {
+                        description = "Sveglie delle scadenze (08:30) e avvisi mostrati dall'app"
+                        enableVibration(true)
+                        enableLights(true)
+                        setSound(suonoAvvisi, attributiSuono)
+                    },
+                )
+            }
+            promise.resolve(true)
+        } catch (_: Exception) {
+            promise.resolve(false)
         }
     }
 }

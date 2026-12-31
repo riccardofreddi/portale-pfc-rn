@@ -38,14 +38,54 @@
  * riarmi le sveglie (che così nascono tutte sul canale fresco). È la
  * stessa filosofia della v4.131 sul lato batteria: all'aggiornamento
  * uno NON si fida, risistema da solo.
+ *
+ * v4.140 — IL CASO REALE DEL 31/12/2026 HA CORRETTO IL MODO: la
+ * ricreazione NON è più del JavaScript ma del NATIVO
+ * (DiagnosticaNotificheModule.ricreaCanaliSveglie, chiamata da
+ * preparaNotifiche e da garantisciCanaleAvvisi), per DUE motivi:
+ *   1) IL SUONO: le create di expo senza il campo "sound" nascono canali
+ *      MUTE e Android congela alla prima creazione — la ricreazione JS
+ *      della v4.138 aveva sostituito il canale sano (scritto nativo a
+ *      processo avviato, con suono esplicito) con uno muto congelato;
+ *   2) LE SVEGLIE ORFANE: cancellare "pfc-alerts-v3" prima che la sync
+ *      abbia RIARMATO tutte le sveglie su v4 lascia le sveglie armate
+ *      dalle versioni precedenti puntate a un canale CHE NON ESISTE PIU'
+ *      — Android lascia cadere in silenzio quelle notifiche, e la sveglia
+ *      delle 08:30 del 31/12 non è mai comparsa (la sync può morire in
+ *      mezzo: rete lenta, app chiusa subito dopo la Prova suono).
+ * Il contratto — CHI si può cancellare e chi MAI — vive qui sotto in
+ * CANALI_MAI_CANCELLATI e viene verificato ad ogni giro da
+ * scripts/test-canale.cjs: cancellare v3 o v2 deve essere IMPOSSIBILE
+ * per sempre, per design e per test.
  */
 
 /** Il canale che TUTTE le sveglie e gli avvisi dell'app usano da oggi. */
 export const CANALE_AVVISI = 'pfc-alerts-v4';
 
-/** Il canale della v4.126–v4.137: resta un'ombra da cancellare (la
- *  preparaNotifiche lo elimina al primo giro dopo l'aggiornamento). */
+/** Il canale della v4.126–v4.137: la RETE DELLE SVEGLIE ORFANE.
+ *  v4.138 lo cancellava al primo giro dopo l'aggiornamento: era il difetto
+ *  del 31/12/2026 (sveglia caduta nel vuoto su un canale cancellato). Da
+ *  v4.140 non viene MAI cancellato dal JavaScript né dal nativo: se manca
+ *  viene ricreato sano, e le sveglie armate dalle versioni precedenti lo
+ *  trovano sempre esistente. */
 export const CANALE_AVVISI_PRECEDENTE = 'pfc-alerts-v3';
+
+/**
+ * v4.140 — IL CONTRATTO DELLE CANCELAZIONI, verificato da test-canale.cjs.
+ * I canali che NESSUN codice dell'app può cancellare, in nessun percorso:
+ * - v3: le sveglie armate dalle versioni precedenti (o orfane di una sync
+ *   interrotta) puntano qui — cancellarlo = farle cadere nel vuoto;
+ * - v2: le push del SERVER a app chiusa (nuovi documenti, messaggi,
+ *   scadenze) — i telefoni non aggiornati non avrebbero un canale nuovo
+ *   e le loro push cadrebbero nel canale di riserva di Firebase.
+ * L'unico canale cancellabile è quello della versione CORRENTE (v4):
+ * cancellato SOLO dalla riparazione nativa, SOLO per essere immediatamente
+ * ricreato col suono esplicito nello stesso gesto.
+ */
+export const CANALI_MAI_CANCELLATI: readonly string[] = [
+  CANALE_AVVISI_PRECEDENTE,
+  'pfc-alerts-v2',
+];
 
 /** Chiave AsyncStorage: l'ultima versione installata vista dal canale. */
 export const CHIAVE_VERSIONE_CANALE = '@pfc/canale-versione-app/';

@@ -124,13 +124,15 @@ import * as Application from 'expo-application';
 // verificato in CI da node (scripts/test-canale.cjs) come badge-conto.ts.
 import {
   CANALE_AVVISI,
-  CANALE_AVVISI_PRECEDENTE,
   CHIAVE_VERSIONE_CANALE,
   serveRicreazioneCanale,
 } from './canale-avvisi';
 // Chi importava il canale da qui (scadenze-locali, push, campanella)
 // continua a importarlo da qui: e' la stessa costante.
 export { CANALE_AVVISI };
+// v4.140: la riparazione NATIVA dei canali (suono esplicito, v3 mai
+// cancellato) — l'unica via per ricreare un canale CHE SUONA.
+import { ricreaCanaliSveglieNative } from './diagnostica-notifiche';
 
 type ModuloNotifiche = typeof import('expo-notifications');
 
@@ -442,13 +444,23 @@ export async function preparaNotifiche(): Promise<boolean> {
     // 1.88.37. Il realme riarma le restrizioni batteria a ogni install
     // (v4.131) e puo' toccare anche i canali; Android congela le
     // impostazioni al primo create, quindi la lettura puo' dire "sano"
-    // mentre il telefono suona diversamente. Se la versione installata e'
-    // cambiata, il canale viene CANCELLATO e RICREATO da zero QUI, prima
-    // che la sync riarmi le sveglie: tutte nascono sul canale fresco, con
-    // le impostazioni garantite. Il canale vecchio (v3) viene cancellato:
-    // resta solo ai telefoni ancora su versioni vecchie dell'app (uno:
-    // questo, che si aggiorna in serata). Gli avvisi vechi ancora in
-    // vassoio sul canale cancellato spariscono: erano gli avvisi muti.
+    // mentre il telefono suona diversamente.
+    //
+    // v4.140 — LA RICREAZIONE NON E' PIU' DEL JAVASCRIPT, E' NATIVA. Il
+    // caso reale del 31/12/2026 ha mostrato DUE difetti della versione
+    // JS (v4.138): 1) la create di expo senza il campo sound nasce MUTA e
+    // Android la congela — il canale fresco era un canale senza suono;
+    // 2) cancellare "pfc-alerts-v3" ARIA LE SVEGLIE: le sveglie armate
+    // dalla versione precedente puntano a v3, e se la sincronizzazione
+    // che le riarma su v4 non arriva in fondo (rete lenta, app chiusa
+    // troppo presto — esattamente il "Prova suono" di ieri sera), ogni
+    // sveglia futura spara su un canale che NON ESISTE PIU' e Android
+    // la lascia cadere SENZA TRACCIA: la 08:30 del 31/12 non e' mai
+    // comparsa. Da oggi: il canale v4 viene cancellato e ricreato DAL
+    // NATIVO col suono ESPLICITO del telefono (come MainActivity.kt) e
+    // il canale v3 NON viene piu' cancellato da nessuno (creato solo se
+    // manca): resta la rete delle sveglie orfane, sempre. La sync
+    // riarmerebbe comunque tutto su v4 al primo giro riuscito.
     try {
       const versioneAttuale =
         Application.nativeApplicationVersion ??
@@ -458,28 +470,24 @@ export async function preparaNotifiche(): Promise<boolean> {
         CHIAVE_VERSIONE_CANALE,
       ).catch(() => null);
       if (serveRicreazioneCanale(versioneSalvata, versioneAttuale)) {
-        await Notifications.deleteNotificationChannelAsync(CANALE_AVVISI);
-        await Notifications.deleteNotificationChannelAsync(
-          CANALE_AVVISI_PRECEDENTE,
-        );
-        await Notifications.setNotificationChannelAsync(CANALE_AVVISI, {
-          name: 'Avvisi e sveglie del telefono',
-          description:
-            "Sveglie delle scadenze (08:30) e avvisi mostrati dall'app",
-          importance: Notifications.AndroidImportance.HIGH,
-        });
+        const sistemo = await ricreaCanaliSveglieNative();
+        if (sistemo) {
+          // Il rapporto della campanella lo racconta ("l'app l'ha
+          // risistemato da sola, col suono"): e' esattamente cio' che
+          // e' successo. Se il nativo manca (copie vecchie, iOS) o
+          // rifiuta, la riparazione expo di garantisciCanaleAvvisi (qui
+          // sotto) resta la via di riserva di ogni giro.
+          riparazioneDaSegnalare = true;
+          console.log(
+            '[NOTIFICHE] nuova versione (' +
+              (versioneSalvata ?? 'mai vista') +
+              ' -> ' +
+              versioneAttuale +
+              '): canale delle sveglie ricreato dal NATIVO col suono esplicito (v4.140)',
+          );
+        }
         await AsyncStorage.setItem(CHIAVE_VERSIONE_CANALE, versioneAttuale).catch(
           () => {},
-        );
-        // Il rapporto della campanella lo racconta ("l'app l'ha
-        // risistemato da sola"): e' esattamente quello che e' successo.
-        riparazioneDaSegnalare = true;
-        console.log(
-          '[NOTIFICHE] nuova versione (' +
-            (versioneSalvata ?? 'mai vista') +
-            ' -> ' +
-            versioneAttuale +
-            '): canale degli avvisi cancellato e ricreato da zero (v4.138)',
         );
       }
     } catch {
@@ -651,16 +659,30 @@ export async function garantisciCanaleAvvisi(): Promise<StatoCanaleAvvisi> {
     let sistemato = false;
     if (rotto && Date.now() - ultimaRiparazioneCanale > ATTESA_TRA_RIPARAZIONI_MS) {
       ultimaRiparazioneCanale = Date.now();
-      // La riparazione: cancellato e ricreato con lo stesso id (Android
-      // accetta le impostazioni nuove: vedi il commento del blocco sopra).
-      if (stato.esiste) {
-        await Notifications.deleteNotificationChannelAsync(CANALE_AVVISI);
+      // v4.140 — la riparazione PRIMA via NATIVA (ricreaCanaliSveglie del
+      // modulo diagnostica): cancella e ricrea il canale col suono ESPLICITO
+      // del telefono, come MainActivity.kt. E' l'unica via che puo' scrivere
+      // il suono: la create di expo qui sotto nasce senza suono e Android la
+      // congelerebbe muta (il caso reale del 31/12/2026: canale ricreato
+      // dalla v4.129/v4.138 via expo rimasto muto). Il nativo, se c'e',
+      // risana anche "pfc-alerts-v3" se mancante (mai cancellarlo: la rete
+      // delle sveglie orfane).
+      const nativo = await ricreaCanaliSveglieNative();
+      if (!nativo) {
+        // Via di riserva expo (copie v4.129-4.139, iOS, nativo assente):
+        // cancellato e ricreato con lo stesso id (Android accetta le
+        // impostazioni nuove: vedi il commento del blocco sopra). Al peggio
+        // il canale resta muto ma VISIBILE; MainActivity lo risana col suono
+        // al prossimo processo solo se qui era sparito del tutto.
+        if (stato.esiste) {
+          await Notifications.deleteNotificationChannelAsync(CANALE_AVVISI);
+        }
+        await Notifications.setNotificationChannelAsync(CANALE_AVVISI, {
+          name: 'Avvisi e sveglie del telefono',
+          description: "Sveglie delle scadenze (08:30) e avvisi mostrati dall'app",
+          importance: Notifications.AndroidImportance.HIGH,
+        });
       }
-      await Notifications.setNotificationChannelAsync(CANALE_AVVISI, {
-        name: 'Avvisi e sveglie del telefono',
-        description: "Sveglie delle scadenze (08:30) e avvisi mostrati dall'app",
-        importance: Notifications.AndroidImportance.HIGH,
-      });
       stato = await leggiStato();
       // "sistemato" vale solo se la rilettura CONFERMA il canale sano: se
       // il telefono lo ri-spegne subito, il rapporto deve dire la verita'
