@@ -23,7 +23,11 @@ import {
 import { AppNavigator } from '@/navigation/AppNavigator';
 import { Toaster, toast } from '@/components/Toaster';
 import { ThemeProvider } from '@/theme/ThemeContext';
-import { aggiornamentoDisponibileAllAvvio } from '@/lib/updates';
+import {
+  aggiornamentoDisponibileAllAvvio,
+  propostaDaRiaprire,
+  registraPropostaAggiornamento,
+} from '@/lib/updates';
 import { AggiornamentoModal } from '@/screens/AggiornamentoModal';
 
 export default function App() {
@@ -374,11 +378,22 @@ export default function App() {
         try {
           const { daFare, latest } =
             await aggiornamentoDisponibileAllAvvio(saltaCache);
-          if (!cancellato && daFare) {
+          if (!cancellato && daFare && latest) {
             // v4.106: stessa versione gia' proposta in sessione = il
-            // pannello NON si ripropone (il check resta mutato). Prima
-            // comparsa (o versione nuova) = si mostra e si registra.
-            if (releasePropostaRef.current === latest) return;
+            // pannello NON si ripropone (il riconoscimento del dito
+            // genera lui stesso passaggi background/primo piano e la
+            // proposta saltava fuori a ogni sblocco). v4.141: MA la
+            // sessione puo' vivere GIORNI (il realme tiene il processo
+            // vivo) e un pannello mancato o annullato spariva PER SEMPRE:
+            // la memoria della proposta ora vive SU DISCO e la STESSA
+            // versione torna ogni 6 ore; una versione NUOVA apre sempre
+            // subito (regola v4.100: tutti devono finire sull'ultima).
+            if (releasePropostaRef.current === latest) {
+              if (!(await propostaDaRiaprire(latest))) return;
+              await registraPropostaAggiornamento(latest); // riarmo le 6 ore
+            } else {
+              await registraPropostaAggiornamento(latest);
+            }
             releasePropostaRef.current = latest;
             setVersioneLatest(latest);
             setAggiornamentoOpen(true);
@@ -422,6 +437,29 @@ export default function App() {
       sub.remove();
     };
   }, [user]);
+
+  // v4.141: IL SOCCORSO MANUALE. La tacca di versione in Impostazioni
+  // emette questo evento: il controllo automatico puo' restare muto
+  // (check appeso a rete lenta, API 403 su rete mobile — il caso reale
+  // del 31/12/2026 con la 1.88.39 pubblicata e giusta), ma quando e'
+  // L'UTENTE a chiedere il pannello apre SUBITO, senza freni: nessuna
+  // memoria "gia' visto" puo' negare un aggiornamento richiesto a mano.
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener(
+      'pfc-apri-aggiornamento',
+      (payload?: { latest?: string | null }) => {
+        const latest =
+          payload && typeof payload.latest === 'string' ? payload.latest : null;
+        if (latest) {
+          releasePropostaRef.current = latest;
+          void registraPropostaAggiornamento(latest);
+        }
+        setVersioneLatest(latest);
+        setAggiornamentoOpen(true);
+      },
+    );
+    return () => sub.remove();
+  }, []);
 
   return (
     <SafeAreaProvider>

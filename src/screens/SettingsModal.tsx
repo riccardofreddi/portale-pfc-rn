@@ -41,6 +41,7 @@ import {
   // concede il permesso dalle impostazioni di sistema e torna: il rientro è
   // un evento 'active') e per aggiornare la diagnostica dopo il toggle.
   AppState,
+  DeviceEventEmitter,
   Linking,
   Pressable,
   ScrollView,
@@ -57,7 +58,7 @@ import { toast } from '@/components/Toaster';
 import { haptics } from '@/lib/haptics';
 import { puliziaCacheUtente } from '@/lib/download';
 import { api } from '@/api/client';
-import { APP_VERSION, CODICE_INTERFACCIA } from '@/lib/updates';
+import { APP_VERSION, CODICE_INTERFACCIA, checkForUpdates } from '@/lib/updates';
 import { useAppStore } from '@/store/auth';
 import {
   annullaDeregistrazionePendente,
@@ -168,6 +169,49 @@ export function SettingsModal() {
   const [mostraAvvioAutomatico, setMostraAvvioAutomatico] = useState(false);
   const [rigaBatteriaRilettura, setRigaBatteriaRilettura] = useState<string | null>(null);
   const [batteriaInCorso, setBatteriaInCorso] = useState(false);
+  // v4.141: il soccorso manuale dell'aggiornamento (la tacca di versione
+  // diventa tappabile). Durante il controllo la tacca dice "Controllo
+  // aggiornamenti…" e il tocco e' disabilitato: un controllo per volta.
+  const [verificaAggiornamento, setVerificaAggiornamento] = useState(false);
+
+  // v4.141: IL SOCCORSO MANUALE. Il controllo automatico puo' restare muto
+  // (check appeso a rete lenta, API 403 su rete mobile — il caso reale del
+  // 31/12/2026: la 1.88.39 era pubblicata e giusta ma il pannello non e'
+  // MAI comparso). Un tocco sulla tacca forza il controllo SENZA cache:
+  // se esce una versione piu' nuova emette 'pfc-apri-aggiornamento' e
+  // App.tsx apre il pannello SUBITO, senza freni; se siamo gia' all'ultima
+  // versione lo dice con un avviso leggero; se la rete manca, lo dice
+  // senza far credere che sia tutto aggiornato.
+  const controllaAggiornamentiAdesso = () => {
+    if (verificaAggiornamento) return; // un controllo per volta
+    setVerificaAggiornamento(true);
+    void (async () => {
+      try {
+        const esito = await checkForUpdates();
+        if (esito.status === 'available') {
+          DeviceEventEmitter.emit('pfc-apri-aggiornamento', {
+            latest: esito.latest,
+          });
+          toast.info(
+            'Aggiornamento pronto',
+            'Chiudi le impostazioni: il pannello ti porta all\'installazione.',
+          );
+        } else {
+          toast.info(
+            'Sei già aggiornato',
+            `L'app installata è l'ultima pubblicata (v${esito.current}).`,
+          );
+        }
+      } catch {
+        toast.error(
+          'Controllo non riuscito',
+          'Controlla la connessione e ritocca la tacca di versione.',
+        );
+      } finally {
+        setVerificaAggiornamento(false);
+      }
+    })();
+  };
 
   // v4.128: se il pannello si smonta mentre aspetta l'arrivo, il timer non
   // deve scrivere su un componente morto.
@@ -1022,9 +1066,30 @@ export function SettingsModal() {
          * (richiesta del titolare): sotto "Esci dall'account" si vede a
          * colpo d'occhio quale build gira davvero, senza appesantire la
          * lista dei messaggi. Il numero arriva da updates.ts (fonte unica). */}
-        <Text style={styles.versioneTag}>
-          v{APP_VERSION} · js{CODICE_INTERFACCIA}
-        </Text>
+        {/* v4.141: LA TACCA DIVENTA IL BOTTONE DI SOCCORSO. Il controllo
+         * automatico dell'aggiornamento puo' restare muto (check appeso a
+         * rete lenta, API 403 su rete mobile: il caso reale del 31/12/2026
+         * con la 1.88.39 pubblicata e giusta ma il pannello mai comparso).
+         * Un tocco qui forza il controllo a mano: se c'e' una versione
+         * piu' nuova il pannello apre SUBITO (evento 'pfc-apri-aggiorna-
+         * mento' che App.tsx riceve senza freni); se tutto e' aggiornato
+         * lo dice qui, con un avviso leggero. */}
+        <Pressable
+          onPress={controllaAggiornamentiAdesso}
+          disabled={verificaAggiornamento}
+          accessibilityLabel="Controlla aggiornamenti"
+        >
+          <Text style={styles.versioneTag}>
+            {verificaAggiornamento
+              ? 'Controllo aggiornamenti…'
+              : `v${APP_VERSION} · js${CODICE_INTERFACCIA}`}
+          </Text>
+          {!verificaAggiornamento && (
+            <Text style={styles.versioneHint}>
+              Tocca per cercare aggiornamenti
+            </Text>
+          )}
+        </Pressable>
       </ScrollView>
     </Modal>
   );
@@ -1038,6 +1103,9 @@ const makeStyles = (colors: ThemeColors) =>
     // v4.89: tacca di versione sotto "Esci dall'account" (stesso stile di
     // quella che era in MessaggiScreen): piccola, discreta, veritiera.
     versioneTag: { textAlign: 'center', fontSize: 11, color: colors.textTertiary, paddingBottom: spacing.xs, letterSpacing: 0.3 },
+    // v4.141: la riga-hint sotto la tacca (ora tappabile): discreta,
+    // stesso colore tenue della tacca, un tono piu' piccolo.
+    versioneHint: { textAlign: 'center', fontSize: 9, color: colors.textTertiary, opacity: 0.7, paddingBottom: spacing.xs },
 
     // v4.12 — card in stile v4: fondo soft, raggio 18, bordo sottile
     card: {

@@ -39,6 +39,20 @@ import com.facebook.react.bridge.ReactMethod
  * che usano i segnali ARMATO/EROGATO): requestCode stabile = i programmi
  * ripetuti della sync RIMPIAZZANO il ping (FLAG_UPDATE_CURRENT), mai
  * duplicarlo.
+ *
+ * v4.142 — CINQUE FINESTRE INVECE DI UNA. Il caso reale del 01/01/2027:
+ * sveglia ARRIVATA e suonata alle 08:30, ma la conferma non e' mai
+ * arrivata al server e alle ~10:20 la riserva e' partita lo stesso
+ * (seconda notifica). Con UNA sola finestra (+2 min) basta un singolo
+ * intoppo — telefono in doze profondo con la rete sospesa (il POST muore
+ * nei 4+4 secondi di timeout), allarme esatto perso dalla skin, o
+ * notifica svazzata tra la sveglia e il ping — per perdere la prova
+ * PER SEMPRE: non c'era nessuna riprova. Da oggi una UNA chiamata di
+ * arma CINQUE allarmi (requestCode hash+i, tutti FLAG_UPDATE_CURRENT:
+ * la ri-armatura della sync li rimpiazza, mai duplicarli). La prima
+ * finestra che trova la notifica in barra scrive il segno e porta la
+ * prova; le successive vedono "confermato" ed escono subito. Il
+ * JavaScript NON cambia: stesso contratto, una chiamata sola.
  */
 class AllarmeConfermaModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -71,27 +85,36 @@ class AllarmeConfermaModule(private val reactContext: ReactApplicationContext) :
                 .putExtra(ConfermaAllarmeReceiver.EXTRA_URL, url)
                 .putExtra(ConfermaAllarmeReceiver.EXTRA_COOKIE, cookie)
                 .putExtra(ConfermaAllarmeReceiver.EXTRA_CORPO, corpo)
-            val pi = PendingIntent.getBroadcast(
-                reactContext,
-                codice.hashCode(),
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            val quando = quandoMs.toLong()
-            val ok = try {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, quando, pi)
-                true
-            } catch (_: Exception) {
-                // Android 12 senza permesso esatto (o skin che rifiuta):
-                // l'inexact arriva entro pochi minuti, la conferma resta
-                // valida perche' il giro del server corre dopo le 10:00.
-                try {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, quando, pi)
+            // v4.142 — armatura di TUTTE le finestre (offset dal momento base
+            // passato dal JS, cioe' sveglia+2min): sveglia+45s, +2m, +10m,
+            // +30m, +60m. La prima che ci riesce basta; le altre sono la rete.
+            val base = quandoMs.toLong()
+            var armate = 0
+            for (i in ConfermaAllarmeReceiver.FINESTRE_OFFSET_MS.indices) {
+                val pi = PendingIntent.getBroadcast(
+                    reactContext,
+                    codice.hashCode() + i,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                val quando = base + ConfermaAllarmeReceiver.FINESTRE_OFFSET_MS[i]
+                val armata = try {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, quando, pi)
                     true
                 } catch (_: Exception) {
-                    false
+                    // Android 12 senza permesso esatto (o skin che rifiuta):
+                    // l'inexact arriva entro pochi minuti, la conferma resta
+                    // valida perche' il giro del server corre dopo le 10:00.
+                    try {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, quando, pi)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
+                if (armata) armate++
             }
+            val ok = armate > 0
             if (ok) {
                 try {
                     val prefs = reactContext.getSharedPreferences(
@@ -117,15 +140,18 @@ class AllarmeConfermaModule(private val reactContext: ReactApplicationContext) :
             val am = reactContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
             if (am != null) {
                 val intent = Intent(reactContext, ConfermaAllarmeReceiver::class.java)
-                val pi = PendingIntent.getBroadcast(
-                    reactContext,
-                    codice.hashCode(),
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                try {
-                    am.cancel(pi)
-                } catch (_: Exception) {
+                // v4.142: spegni TUTTE le finestre, non solo la prima.
+                for (i in ConfermaAllarmeReceiver.FINESTRE_OFFSET_MS.indices) {
+                    val pi = PendingIntent.getBroadcast(
+                        reactContext,
+                        codice.hashCode() + i,
+                        intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    try {
+                        am.cancel(pi)
+                    } catch (_: Exception) {
+                    }
                 }
             }
             try {
@@ -173,13 +199,16 @@ class AllarmeConfermaModule(private val reactContext: ReactApplicationContext) :
                 try {
                     if (am != null) {
                         val intent = Intent(reactContext, ConfermaAllarmeReceiver::class.java)
-                        val pi = PendingIntent.getBroadcast(
-                            reactContext,
-                            codice.hashCode(),
-                            intent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                        )
-                        am.cancel(pi)
+                        // v4.142: spegni TUTTE le finestre di ogni sveglia.
+                        for (i in ConfermaAllarmeReceiver.FINESTRE_OFFSET_MS.indices) {
+                            val pi = PendingIntent.getBroadcast(
+                                reactContext,
+                                codice.hashCode() + i,
+                                intent,
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                            )
+                            am.cancel(pi)
+                        }
                     }
                 } catch (_: Exception) {
                 }

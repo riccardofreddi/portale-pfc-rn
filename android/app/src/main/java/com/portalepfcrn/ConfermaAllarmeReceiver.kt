@@ -45,6 +45,21 @@ import java.net.URL
  * (timeout 4+4 secondi: il flag e' scritto PRIMA della chiamata, quindi
  * anche un ANR teorico non perderebbe la prova). Ogni errore e' ingoiato:
  * questo receiver NON puo' mai rompere la sveglia che gia' e' suonata.
+ *
+ * v4.142 — DUE INDURIMENTI (caso reale 01/01/2027: sveglia arrivata e
+ * suonata ma conferma mai partita, riserva alle ~10:20 come seconda
+ * notifica):
+ *   1. SE IL LAVORO E' GIA' FATTO, ESCE SUBITO: se "confermato/<codice>"
+ *      porta gia' il giorno di oggi, il receiver non rifà barra né POST
+ *      (con le CINQUE finestre di riprova del modulo, le successive
+ *      diventano un'uscita a costo zero invece di chiamate doppie).
+ *   2. LA PROVA SI VEDE DAVVERO: il confronto del corpo accetta sia
+ *      EXTRA_TEXT sia EXTRA_BIG_TEXT (expo scrive lo stesso testo in
+ *      entrambi: ExpoNotificationBuilder fa setContentText(text) E
+ *      BigTextStyle().bigText(text); su alcune skin/Android il framework
+ *      sposta il corpo lungo in BIG_TEXT lasciando EXTRA_TEXT corto o
+ *      nullo). Titolo sempre ESATTO, corpo ESATTO su una delle due chiavi:
+ *      mai confondere la sveglia con un'altra scadenza o una push.
  */
 class ConfermaAllarmeReceiver : BroadcastReceiver() {
 
@@ -58,19 +73,34 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
             val cookie = intent.getStringExtra(EXTRA_COOKIE)
             val corpo = intent.getStringExtra(EXTRA_CORPO) ?: return
 
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+            // v4.142 — SE IL LAVORO E' GIA' FATTO, ESCE SUBITO: una finestra
+            // precedente ha gia' trovato la notifica e portato la prova al
+            // server (2xx). Le riprove successive non rifanno ne' barra ne'
+            // rete.
+            try {
+                if (prefs.getString("confermato/$codice", null) == giorno) return
+            } catch (_: Exception) {
+            }
+
             val nm = context.getSystemService(NotificationManager::class.java)
                 ?: return
 
-            // 1) LA PROVA: la sveglia e' DAVVERO in barra (titolo E testo
-            //    esatti, per non confonderla con un'altra scadenza o con
-            //    una push del server)?
+            // 1) LA PROVA: la sveglia e' DAVVERO in barra (titolo ESATTO e
+            //    corpo ESATTO su EXTRA_TEXT o EXTRA_BIG_TEXT: per non
+            //    confonderla con un'altra scadenza o con una push del server)?
             var presente = false
             try {
                 for (sbn in nm.activeNotifications) {
                     val t = sbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)
                         ?: continue
                     val x = sbn.notification.extras.getCharSequence(Notification.EXTRA_TEXT)
-                    if (t.toString() == titolo && x?.toString() == testo) {
+                    val big = sbn.notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                    if (
+                        t.toString() == titolo &&
+                        (x?.toString() == testo || big?.toString() == testo)
+                    ) {
                         presente = true
                         break
                     }
@@ -80,8 +110,6 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
                 return
             }
             if (!presente) return
-
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
             // 2) IL SEGNO: prima della rete, cosi' la prova non si perde mai.
             try {
@@ -135,5 +163,23 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
         const val EXTRA_URL = "pfcUrl"
         const val EXTRA_COOKIE = "pfcCookie"
         const val EXTRA_CORPO = "pfcCorpo"
+
+        /**
+         * v4.142 — LE CINQUE FINESTRE DI CONFERMA, come OFFSET dal momento
+         * base passato dal JavaScript (sveglia + 2 minuti). Il modulo arma
+         * un allarme per OGNI offset (requestCode = hash(codice) + indice):
+         * sveglia+45s, +2m, +10m, +30m, +60m. La +45s accorcia la finestra
+         * di svaz (chi svazza dopo 45 secondi ha gia' la prova presa); le
+         * riprove a +10m/+30m/+60m salvano il caso "POST morto in doze" e
+         * "allarme perso" — il telefono a quell'ora e' gia' sveglio (l'utente
+         * ha avuto la sveglia) e la rete respira.
+         */
+        val FINESTRE_OFFSET_MS = longArrayOf(
+            -75_000L, // sveglia + 45 secondi
+            0L,       // sveglia + 2 minuti (la finestra storica v4.138)
+            480_000L, // sveglia + 10 minuti
+            1_680_000L, // sveglia + 30 minuti
+            3_480_000L, // sveglia + 60 minuti
+        )
     }
 }

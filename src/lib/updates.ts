@@ -74,6 +74,36 @@
  *    l'app lo legge dalla via DOWNLOAD di GitHub, che NON ha il tetto
  *    dell'API. L'API resta come ripiego (e per le release piu' vecchie
  *    che non hanno il file).
+ *
+ * v4.141 — IL CHECK CHE NON PUO' PIU' SPARIRE (il caso reale del
+ * 31/12/2026: la release 1.88.39 era pubblicata e GIUSTA — verificata
+ * dal vivo: versione.txt corretto, APK integro, confronto versioni
+ * vincente replicato in sandbox — ma il telefono NON ha MAI mostrato
+ * il pannello). Tre difetti strutturali, tutti muti:
+ * (1) le fetch NON AVEVANO FINE: senza timeout, una rete che tira la
+ *     risposta (WiFi al limite, proxy lento, connessione mobile che
+ *     fa il pigro) lascia la promessa aperta PER SEMPRE: il check resta
+ *     appeso e il pannello non compare mai, per nessun motivo;
+ * (2) le DUE vie correvano IN FILA: finche' la via file non mollava,
+ *     il ripiego API non partiva — e l'API senza autenticazione risponde
+ *     403 su rete mobile (verificato dal vivo il 31/12: anche una
+ *     macchina pulita prende 403 da GitHub) — due vie morte in
+ *     cascata = nessun pannello, sempre;
+ * (3) la v4.106 teneva il pannello a UNA volta per sessione, ma il
+ *     realme tiene il processo vivo PER GIORNI: una proposta mancata
+ *     (o confermata e annullata) non tornava piu' finche' l'app non
+ *     fosse morta davvero — che su quel telefono puo' volere giorni.
+ * RIMEDI, tutti qui e in App.tsx/SettingsModal:
+ * - tempo MASSIMO di 6 secondi su ENTRAMBE le vie (AbortController):
+ *   il check puo' durare al peggio 12 secondi, mai per sempre;
+ * - le due vie partono INSIEME: la file resta preferita se arriva,
+ *   ma non puo' piu' tenere l'API in coda;
+ * - la memoria "pannello gia' visto" passa SU DISCO (App.tsx): la
+ *   STESSA versione torna a comparire ogni 6 ore; una versione NUOVA
+ *   apre sempre subito;
+ * - la tacca di versione in Impostazioni diventa il bottone di
+ *   SOCCORSO: un tocco forza il controllo a mano e apre il pannello
+ *   senza freni (l'utente l'ha chiesto).
  */
 import { Linking } from 'react-native';
 import Constants from 'expo-constants';
@@ -107,7 +137,59 @@ export const APP_VERSION: string =
 /** Sigillo dell'interfaccia JS: cambia a ogni release e viaggia
  *  col codice, non col build (segue il versionCode: 4101 = versionCode
  *  100). Unica fonte: la tacca di versione, ora in Impostazioni. */
-export const CODICE_INTERFACCIA = 4140;
+export const CODICE_INTERFACCIA = 4142;
+
+// ==== v4.141: la proposta torna anche su sessioni che vivono per giorni
+
+/** La memoria "pannello gia' comparso per la versione X" PASSA SU DISCO.
+ *  La v4.106 la teneva in memoria di sessione: il realme tiene il
+ *  processo vivo PER GIORNI, quindi un pannello visto (o mancato) una
+ *  volta non tornava piu' finche' l'app non morisse davvero. La stessa
+ *  versione ora torna a comparire ogni 6 ore; una versione NUOVA apre
+ *  sempre subito (regola v4.100: tutti devono finire sull'ultima). */
+const PROPOSTA_KEY = 'pfc-update-proposta-v1';
+const PAUSA_RIPROPOSTA_MS = 6 * 60 * 60 * 1000;
+
+interface MemoriaProposta {
+  latest: string;
+  t: number;
+}
+
+/** Registra "ho proposto la versione X adesso" (chiamata quando il
+ *  pannello compare davvero). Silenziosa: storage indisponibile non
+ *  rompe nulla, la proposta riparte al prossimo giro. */
+export async function registraPropostaAggiornamento(
+  latest: string,
+): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      PROPOSTA_KEY,
+      JSON.stringify({ latest, t: Date.now() } satisfies MemoriaProposta),
+    );
+  } catch {
+    // storage pieno o assente: la prossima proposta riparte da capo
+  }
+}
+
+/** true se per questa versione il pannello PUO' tornare: versione
+ *  diversa dalla proposta salvata, memoria assente/illeggibile, oppure
+ *  pausa di 6 ore superata (la stessa versione si ripropone). false solo
+ *  se la STESSA versione e' stata proposta da meno di 6 ore: e' il freno
+ *  che impedisce al pannello di saltare fuori a ogni sblocco del dito
+ *  (la lezione v4.106) senza pero' farlo sparire per giorni. */
+export async function propostaDaRiaprire(latest: string): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(PROPOSTA_KEY);
+    if (!raw) return true;
+    const mem = JSON.parse(raw) as Partial<MemoriaProposta> | null;
+    if (!mem || mem.latest !== latest || typeof mem.t !== 'number') {
+      return true;
+    }
+    return Date.now() - mem.t >= PAUSA_RIPROPOSTA_MS;
+  } catch {
+    return true;
+  }
+}
 
 interface ReleaseInfo {
   version: string | null;
@@ -115,29 +197,42 @@ interface ReleaseInfo {
   htmlUrl: string;
 }
 
+/** v4.141: tempo massimo di UNA via di controllo. Prima il check poteva
+ *  APPENDERSI PER SEMPRE (fetch senza fine su rete che tira la risposta):
+ *  il pannello non compare mai e nessuno lo dice. Ora ogni via ha 6
+ *  secondi: al peggio il controllo dura 12 e torna una risposta vera. */
+const TEMPO_MAX_CHECK_MS = 6_000;
+
 async function fetchLatestRelease(): Promise<ReleaseInfo> {
-  const res = await fetch(RELEASE_API_URL, {
-    headers: { Accept: 'application/vnd.github+json' },
-  });
-  if (!res.ok) {
-    throw new Error(
-      res.status === 404
-        ? 'Nessuna release pubblicata (o repo non pubblica)'
-        : `Errore GitHub ${res.status}`,
-    );
+  const fermo = new AbortController();
+  const timer = setTimeout(() => fermo.abort(), TEMPO_MAX_CHECK_MS);
+  try {
+    const res = await fetch(RELEASE_API_URL, {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: fermo.signal,
+    });
+    if (!res.ok) {
+      throw new Error(
+        res.status === 404
+          ? 'Nessuna release pubblicata (o repo non pubblica)'
+          : `Errore GitHub ${res.status}`,
+      );
+    }
+    const data = (await res.json()) as {
+      body?: string;
+      published_at?: string;
+      html_url?: string;
+    };
+    // La CI scrive la versione nel body: "**Versione:** X.Y.Z"
+    const match = /\*\*Versione:\*\*\s*([0-9][^\s*)]*)/.exec(data.body ?? '');
+    return {
+      version: match?.[1] ?? null,
+      publishedAt: data.published_at ?? '',
+      htmlUrl: data.html_url ?? RELEASES_PAGE_URL,
+    };
+  } finally {
+    clearTimeout(timer);
   }
-  const data = (await res.json()) as {
-    body?: string;
-    published_at?: string;
-    html_url?: string;
-  };
-  // La CI scrive la versione nel body: "**Versione:** X.Y.Z"
-  const match = /\*\*Versione:\*\*\s*([0-9][^\s*)]*)/.exec(data.body ?? '');
-  return {
-    version: match?.[1] ?? null,
-    publishedAt: data.published_at ?? '',
-    htmlUrl: data.html_url ?? RELEASES_PAGE_URL,
-  };
 }
 
 // ==== v4.102: la via del FILE, senza il tetto dell'API ===============
@@ -152,9 +247,15 @@ const VERSIONE_TXT_URL = `https://github.com/${GITHUB_REPO}/releases/download/la
  *  null se il file non c'e' (release vecchie), la rete manca o la
  *  risposta non e' una versione: il chiamante passa al ripiego API. */
 async function leggiVersioneDaFile(): Promise<string | null> {
+  // v4.141: la via file ha un tempo MASSIMO (6 secondi): oltre, abort
+  // e risposta null. Prima una fetch senza fine teneva il check appeso
+  // PER SEMPRE e il ripiego API non partiva mai (correvano in fila).
+  const fermo = new AbortController();
+  const timer = setTimeout(() => fermo.abort(), TEMPO_MAX_CHECK_MS);
   try {
     const res = await fetch(`${VERSIONE_TXT_URL}?t=${Date.now()}`, {
       headers: { Accept: 'text/plain' },
+      signal: fermo.signal,
     });
     if (!res.ok) return null;
     const testo = (await res.text()).trim();
@@ -163,14 +264,23 @@ async function leggiVersioneDaFile(): Promise<string | null> {
     return /^[0-9]+(\.[0-9]+)*$/.test(testo) ? testo : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/** Trova l'ultima release pubblicata. Prima la via del file (robusta,
- *  senza tetto di richieste); se quella non risponde, il ripiego API
- *  di sempre (che pero' puo' colare contro il tetto dei 60/ora). */
+/** Trova l'ultima release pubblicata. v4.141: le DUE vie partono
+ *  INSIEME, ognuna col suo tempo massimo di 6 secondi. La via file resta
+ *  PREFERITA quando arriva (robusta, senza tetto di richieste), ma non
+ *  puo' piu' tenere il ripiego API in coda per sempre: prima, se la file
+ *  si appendeva, l'API non partiva mai (e da sola risponde 403 su rete
+ *  mobile — verificato dal vivo il 31/12/2026). Se nessuna via risponde
+ *  con una versione vera, l'errore sale al chiamante: il controllo
+ *  riprova al prossimo giro, senza mai restare appeso. */
 async function trovaUltimaRelease(): Promise<ReleaseInfo> {
-  const viaFile = await leggiVersioneDaFile();
+  const viaFileP = leggiVersioneDaFile();
+  const viaApiP = fetchLatestRelease().catch(() => null);
+  const viaFile = await viaFileP;
   if (viaFile) {
     return {
       version: viaFile,
@@ -178,7 +288,9 @@ async function trovaUltimaRelease(): Promise<ReleaseInfo> {
       htmlUrl: RELEASES_PAGE_URL,
     };
   }
-  return fetchLatestRelease();
+  const viaApi = await viaApiP;
+  if (viaApi) return viaApi;
+  throw new Error('Nessuna via di controllo ha risposto (file e API)');
 }
 
 function compareVersions(a: string, b: string): number {
