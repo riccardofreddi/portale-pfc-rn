@@ -51,8 +51,25 @@ import com.facebook.react.bridge.ReactMethod
  * arma CINQUE allarmi (requestCode hash+i, tutti FLAG_UPDATE_CURRENT:
  * la ri-armatura della sync li rimpiazza, mai duplicarli). La prima
  * finestra che trova la notifica in barra scrive il segno e porta la
- * prova; le successive vedono "confermato" ed escono subito. Il
- * JavaScript NON cambia: stesso contratto, una chiamata sola.
+ * prova; le successive vedono "confermato" ed escono subito.
+ *
+ * v4.143 — IL MOMENTO-SCATTO E IL RAPPORTO. Il caso reale del 02/01/2027:
+ * sveglia suonata alle 08:30 ma utente l'ha svazzata NEI PRIMI 45 SECONDI
+ * (prima della prima finestra): tutte e cinque le finestre trovavano la
+ * barra vuota e non confermavano (v4.142 confermava SOLO con la notifica
+ * in barra), riserva alle ~10:20 come seconda notifica. DUE CAMBI:
+ *   1. extra pfcScatto = l'EPOCA della sveglia (passato dal JavaScript
+ *      all'armatura, accanto al momento base): il receiver lo usa per la
+ *      conferma AL MOMENTO PASSATO — barra vuota ma momento passato =
+ *      sveglia erogata comunque (l'utente l'ha avuta e svazzata): la
+ *      conferma parte lo stesso, la riserva tace. Il filo di sicurezza
+ *      resta per i casi veri (finestre mai armate, allarmi mangiati dalla
+ *      skin: il receiver non scatta e la riserva parla).
+ *   2. extra pfcFinestra (0..4) e il metodo rapportoConferma(): ogni
+ *      finestra che lavora lascia una riga (data+ora, W1..W5, barra=si/no,
+ *      POST=esito): la diagnosi del mattino si LEGGE, non si indovina.
+ * Il JavaScript cambia SOLO nel passare scattoMs (stesso contratto,
+ * una chiamata sola).
  */
 class AllarmeConfermaModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -63,6 +80,7 @@ class AllarmeConfermaModule(private val reactContext: ReactApplicationContext) :
     fun programmaConferma(
         codice: String,
         quandoMs: Double,
+        scattoMs: Double,
         titolo: String,
         testo: String,
         giorno: String,
@@ -77,20 +95,29 @@ class AllarmeConfermaModule(private val reactContext: ReactApplicationContext) :
                 promise.resolve(false)
                 return
             }
-            val intent = Intent(reactContext, ConfermaAllarmeReceiver::class.java)
-                .putExtra(ConfermaAllarmeReceiver.EXTRA_CODICE, codice)
-                .putExtra(ConfermaAllarmeReceiver.EXTRA_TITOLO, titolo)
-                .putExtra(ConfermaAllarmeReceiver.EXTRA_TESTO, testo)
-                .putExtra(ConfermaAllarmeReceiver.EXTRA_GIORNO, giorno)
-                .putExtra(ConfermaAllarmeReceiver.EXTRA_URL, url)
-                .putExtra(ConfermaAllarmeReceiver.EXTRA_COOKIE, cookie)
-                .putExtra(ConfermaAllarmeReceiver.EXTRA_CORPO, corpo)
             // v4.142 — armatura di TUTTE le finestre (offset dal momento base
             // passato dal JS, cioe' sveglia+2min): sveglia+45s, +2m, +10m,
             // +30m, +60m. La prima che ci riesce basta; le altre sono la rete.
+            // v4.143 — ogni finestra porta i SUOI extra: pfcScatto (l'epoca
+            // della sveglia: la soglia della conferma senza barra) e
+            // pfcFinestra (indice, solo per il rapporto), quindi l'intent
+            // nasce DENTRO il loop (un intent per finestra, stessa azione,
+            // requestCode hash+i: FLAG_UPDATE_CURRENT li rimpiazza, mai
+            // duplicarli).
             val base = quandoMs.toLong()
+            val scatto = scattoMs.toLong()
             var armate = 0
             for (i in ConfermaAllarmeReceiver.FINESTRE_OFFSET_MS.indices) {
+                val intent = Intent(reactContext, ConfermaAllarmeReceiver::class.java)
+                    .putExtra(ConfermaAllarmeReceiver.EXTRA_CODICE, codice)
+                    .putExtra(ConfermaAllarmeReceiver.EXTRA_TITOLO, titolo)
+                    .putExtra(ConfermaAllarmeReceiver.EXTRA_TESTO, testo)
+                    .putExtra(ConfermaAllarmeReceiver.EXTRA_GIORNO, giorno)
+                    .putExtra(ConfermaAllarmeReceiver.EXTRA_URL, url)
+                    .putExtra(ConfermaAllarmeReceiver.EXTRA_COOKIE, cookie)
+                    .putExtra(ConfermaAllarmeReceiver.EXTRA_CORPO, corpo)
+                    .putExtra(ConfermaAllarmeReceiver.EXTRA_SCATTO, scatto)
+                    .putExtra(ConfermaAllarmeReceiver.EXTRA_FINESTRA, i)
                 val pi = PendingIntent.getBroadcast(
                     reactContext,
                     codice.hashCode() + i,
@@ -181,6 +208,24 @@ class AllarmeConfermaModule(private val reactContext: ReactApplicationContext) :
                 Context.MODE_PRIVATE,
             )
             promise.resolve(prefs.getString("scattato/$codice", null))
+        } catch (_: Exception) {
+            promise.resolve(null)
+        }
+    }
+
+    /**
+     * v4.143 — IL RAPPORTO DELLE FINESTRE: ultime righe scritte dal
+     * receiver (data+ora, W1..W5, barra=si/no momento-passato, POST=esito).
+     * null = nessun rapporto (o modulo assente): mai un errore (regola v3.4).
+     */
+    @ReactMethod
+    fun rapportoConferma(promise: Promise) {
+        try {
+            val prefs = reactContext.getSharedPreferences(
+                ConfermaAllarmeReceiver.PREFS,
+                Context.MODE_PRIVATE,
+            )
+            promise.resolve(prefs.getString(ConfermaAllarmeReceiver.RAPPORTO, null))
         } catch (_: Exception) {
             promise.resolve(null)
         }

@@ -110,9 +110,12 @@ import { AppState } from 'react-native';
 import { api, __internal } from '@/api/client';
 // v4.138: la porta JS verso il ping nativo delle 08:32 (verifica barra +
 // conferma al server anche a JavaScript morto e utente assente).
+// v4.143: leggiRapportoConferma legge le righe che le finestre lasciano
+// (barra=si/no momento-passato POST=esito): la diagnosi si legge.
 import {
   cancellaConfermaAllarme,
   cancellaTutteConferme,
+  leggiRapportoConferma,
   programmaConfermaAllarme,
   svegliaScattataNativa,
 } from '@/lib/allarme-conferma';
@@ -222,10 +225,14 @@ const idBasePing = (codice: string): string => codice.replace(/-p\d+$/, '');
  * Arma il ping nativo per una sveglia appena programmata. Best-effort
  * totale: se il modulo nativo manca (copie vecchie) o fallisce, la
  * conferma resta a tocco/sync/riserva come per il passato.
+ * v4.143: scattoMs = l'epoca della sveglia (SENZA il ritardo): la soglia
+ * che autorizza il receiver alla conferma senza barra al momento passato
+ * (l'utente che svazza l'aveva). Best-effort anche qui: mai un errore.
  */
 async function armaConfermaNativa(
   codice: string,
   momentoMs: number,
+  scattoMs: number,
   titolo: string,
   testo: string,
   giorno: string,
@@ -235,6 +242,7 @@ async function armaConfermaNativa(
     await programmaConfermaAllarme({
       codice,
       quandoMs: momentoMs,
+      scattoMs,
       titolo,
       testo,
       giorno,
@@ -882,6 +890,7 @@ async function syncPromemoriaScadenze(): Promise<number> {
             await armaConfermaNativa(
               suffissoPre,
               quandoPre.getTime() + RITARDO_CONFERMA_MS,
+              quandoPre.getTime(),
               '⏰ ' + titoloAvviso(giorniPrima),
               corpoAvviso(scadenza.titolo, scade, giorniPrima),
               giornoPre,
@@ -958,6 +967,7 @@ async function syncPromemoriaScadenze(): Promise<number> {
           await armaConfermaNativa(
             scadenza.id,
             quando.getTime() + RITARDO_CONFERMA_MS,
+            quando.getTime(),
             contenuto.title,
             corpoAvviso(scadenza.titolo, scade, 0),
             giorno,
@@ -1014,6 +1024,13 @@ async function syncPromemoriaScadenze(): Promise<number> {
           if (scattatoNatOggi === giorno) {
             await AsyncStorage.setItem(chiaveErogato, giorno).catch(() => {});
             confermaAllarmeAlServer(scadenza.id, giorno);
+            // v4.143 — IL RAPPORTO: il receiver racconta COME e' arrivata
+            // la prova (barra=si/no momento-passato POST=esito): la
+            // diagnosi del mattino si legge dai fatti, non si indovina.
+            const rapporto = await leggiRapportoConferma().catch(() => null);
+            if (rapporto) {
+              console.log('[SCADENZE-LOCALI] rapporto conferma nativa:', rapporto);
+            }
             console.log(
               '[SCADENZE-LOCALI] conferma nativa del ping per',
               scadenza.titolo,

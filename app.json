@@ -4,7 +4,7 @@
   "expo": {
     "name": "Portale Studio",
     "slug": "portale-pfc",
-    "version": "1.88.41",
+    "version": "1.88.42",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "android": {

@@ -15,10 +15,11 @@
  * chiamante, false/null su qualunque problema.
  *
  * I nomi seguono il contratto nativo:
- *   programmaConferma(codice, quandoMs, titolo, testo, giorno, url,
- *                     cookie, corpo) -> boolean
+ *   programmaConferma(codice, quandoMs, scattoMs, titolo, testo, giorno,
+ *                     url, cookie, corpo) -> boolean
  *   cancellaConferma(codice) -> boolean
  *   svegliaScattata(codice) -> giorno ISO o null
+ *   rapportoConferma() -> rapporto delle finestre (stringa) o null
  *   cancellaTutteConferme() -> boolean
  */
 import { NativeModules, Platform } from 'react-native';
@@ -28,6 +29,7 @@ type ModuloAllarmeConferma = {
   programmaConferma: (
     codice: string,
     quandoMs: number,
+    scattoMs: number,
     titolo: string,
     testo: string,
     giorno: string,
@@ -37,6 +39,7 @@ type ModuloAllarmeConferma = {
   ) => Promise<boolean>;
   cancellaConferma: (codice: string) => Promise<boolean>;
   svegliaScattata: (codice: string) => Promise<string | null>;
+  rapportoConferma: () => Promise<string | null>;
   cancellaTutteConferme: () => Promise<boolean>;
 };
 
@@ -44,7 +47,7 @@ type ModuloAllarmeConferma = {
 const NOME_MODULO = 'AllarmeConferma';
 
 /**
- * Il modulo nativo SE esiste e SE parla (tutti e quattro i metodi: il
+ * Il modulo nativo SE esiste e SE parla (tutti e cinque i metodi: il
  * gate v3.4 guarda il METODO, non solo il modulo). Altrimenti null.
  */
 function modulo(): ModuloAllarmeConferma | null {
@@ -58,6 +61,7 @@ function modulo(): ModuloAllarmeConferma | null {
       typeof m.programmaConferma !== 'function' ||
       typeof m.cancellaConferma !== 'function' ||
       typeof m.svegliaScattata !== 'function' ||
+      typeof m.rapportoConferma !== 'function' ||
       typeof m.cancellaTutteConferme !== 'function'
     ) {
       return null;
@@ -71,13 +75,17 @@ function modulo(): ModuloAllarmeConferma | null {
 /**
  * Arma il ping nativo per UNA sveglia (giorno stesso o preallarme): scatta
  * quandoMs (il momento della sveglia + il ritardo scelto dal chiamante),
- * verifica la barra su titolo E testo esatti e conferma al server con il
- * cookie passato qui (fresco all'armatura). false/null su ogni problema:
+ * verifica la barra su titolo e testo esatti e conferma al server con il
+ * cookie passato qui (fresco all'armatura).
+ * v4.143 — scattoMs: l'EPOCA DELLA SVEGLIA (senza ritardo): la soglia che
+ * autorizza il receiver alla conferma SENZA barra quando il momento e'
+ * passato (l'utente ha svazzato: l'aveva). false su ogni problema:
  * la sveglia expo e' gia' armata a prescindere.
  */
 export async function programmaConfermaAllarme(p: {
   codice: string;
   quandoMs: number;
+  scattoMs: number;
   titolo: string;
   testo: string;
   giorno: string;
@@ -92,6 +100,7 @@ export async function programmaConfermaAllarme(p: {
       await m.programmaConferma(
         p.codice,
         p.quandoMs,
+        p.scattoMs,
         p.titolo,
         p.testo,
         p.giorno,
@@ -127,6 +136,24 @@ export async function svegliaScattataNativa(codice: string): Promise<string | nu
   if (!m) return null;
   try {
     const v = await m.svegliaScattata(codice);
+    return typeof v === 'string' && v.length > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * v4.143 — IL RAPPORTO DELLE FINESTRE: le ultime righe scritte dal
+ * receiver (data+ora, W1..W5, barra=si/no momento-passato, POST=esito).
+ * Serve a LEGGERE cosa e' successo la mattina (chi svazza, chi no, se il
+ * POST e' arrivato) invece di indovinarlo. null = nessun rapporto o
+ * modulo assente: mai un errore (regola v3.4).
+ */
+export async function leggiRapportoConferma(): Promise<string | null> {
+  const m = modulo();
+  if (!m) return null;
+  try {
+    const v = await m.rapportoConferma();
     return typeof v === 'string' && v.length > 0 ? v : null;
   } catch {
     return null;

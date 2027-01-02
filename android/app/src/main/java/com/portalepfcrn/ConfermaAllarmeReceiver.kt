@@ -5,8 +5,12 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * v4.138 — LA CONFERMA CHE NON HA BISOGNO DI NESSUNO.
@@ -21,16 +25,13 @@ import java.net.URL
  * "la sveglia e' arrivata e l'utente non ha fatto niente", il caso
  * PIU' COMUNE di tutti.
  *
- * Come funziona (scatta a 08:32, due minuti dopo la sveglia, programmato
- * da AllarmeConfermaModule con AlarmManager esatto: stesso mondo delle
- * sveglie expo, sopravvive al processo killato):
+ * Come funziona (scatta alle finestre programmate da AllarmeConfermaModule
+ * con AlarmManager esatto: stesso mondo delle sveglie expo, sopravvive al
+ * processo killato):
  *   1. LA PROVA: legge la barra di Android (getActiveNotifications:
  *      solo le notifiche della nostra app) e cerca la sveglia per TITOLO
  *      E TESTO esatti (passati dal JavaScript all'armatura: stessa
- *      copia del testo v4.136). Se la notifica NON c'e' (allarme perso,
- *      Android l'ha scartata, utente l'ha svazzata nei due minuti) NON
- *      conferma niente: la riserva del server resta la rete di sicurezza
- *      (mai il silenzio, principio v4.118 intatto).
+ *      copia del testo v4.136).
  *   2. IL SEGNO: scrive "scattato/<codice>" = giorno nei SharedPreferences:
  *     la prova locale che la sync JavaScript leggera' alla prima apertura
  *     (svegliaScattata) per non ripetere l'avviso neanche li'.
@@ -60,6 +61,33 @@ import java.net.URL
  *      sposta il corpo lungo in BIG_TEXT lasciando EXTRA_TEXT corto o
  *      nullo). Titolo sempre ESATTO, corpo ESATTO su una delle due chiavi:
  *      mai confondere la sveglia con un'altra scadenza o una push.
+ *
+ * v4.143 — LA CONFERMA NON DIPENDE PIU' DALLA BARRA (caso reale
+ * 02/01/2027: sveglia arrivata e suonata alle 08:30, riserva del server
+ * partita lo stesso alle ~10:20 NONOSTANTE le cinque finestre della
+ * v4.142). PERCHE': tutte e cinque le finestre richiedevano che la
+ * notifica fosse ANCORA in barra al momento del controllo; l'utente che
+ * svazza la sveglia nei primi 45 secondi (il gesto piu' naturale del
+ * mondo: e' una sveglia) la faceva sparire PRIMA della prima finestra e
+ * TUTTE le successive trovavano la barra vuota: nessuna prova, riserva
+ * alle 10:15. MA svazzare la notifica e' DI PER SE' la prova che l'utente
+ * l'aveva: e' scattata, ha suonato, lui l'ha guardata e tolta. DA OGGI:
+ * se la barra non ha la sveglia MA il momento della sveglia (EXTRA_SCATTO,
+ * passato dall'armatura) e' GIA' PASSATO, la conferma parte LO STESSO:
+ * una sveglia ARMATA dal nostro modulo il cui momento e' passato e' una
+ * sveglia erogata (dopo la v4.140 i canali sono garantiti col suono a
+ * ogni install e a ogni processo: il caso "scattata e mai comparsa" e'
+ * chiuso per costruzione). Il filo di sicurezza resta INTERO per i casi
+ * veri: finestre MAI armate (app non aperta da giorni, sync mai riuscita)
+ * = receiver che NON scatta = nessuna conferma = la riserva parla
+ * (principio v4.118 intatto); allarmi esatti mangiati dalla skin =
+ * le finestre si mangiano anche loro = la riserva parla. Cambia SOLO il
+ * caso "utente ha svazzato / la skin ha promosso la notifica": da
+ * SECONDA NOTIFICA a prova.
+ *   IL RAPPORTO: ogni finestra che lavora scrive in SharedPreferences
+ *   ("rapporto": ultime 10 righe) DATA+ORA, finestra (W1..W5), cosa ha
+ *   visto (barra=si/no, momento-passato) e esito POST: leggibile col
+ *   metodo rapportoConferma del modulo per capire SENZA indovinare.
  */
 class ConfermaAllarmeReceiver : BroadcastReceiver() {
 
@@ -72,6 +100,8 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
             val url = intent.getStringExtra(EXTRA_URL) ?: return
             val cookie = intent.getStringExtra(EXTRA_COOKIE)
             val corpo = intent.getStringExtra(EXTRA_CORPO) ?: return
+            val scatto = intent.getLongExtra(EXTRA_SCATTO, 0L)
+            val finestra = intent.getIntExtra(EXTRA_FINESTRA, -1)
 
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -106,10 +136,26 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
                     }
                 }
             } catch (_: Exception) {
-                // barra non leggibile: senza prova non si conferma
+                // v4.143: barra non leggibile NON e' piu' il silenzio:
+                // presente resta false e decide il momento (sotto).
+            }
+
+            // v4.143 — LA DECISIONE: la barra basta (prova piena), ma se la
+            // barra NON ce l'ha la sveglia conferma lo stesso QUANDO IL SUO
+            // MOMENTO E' PASSATO (scatto = l'ora della sveglia, passato dal
+            // JS all'armatura con EXTRA_SCATTO): una sveglia armata dal
+            // nostro modulo il cui momento e' passato e' stata erogata; la
+            // barra vuota dopo il suo momento e' l'utente che l'ha svazzata
+            // o la skin che l'ha mossa, non la mancanza dell'avviso. Se il
+            // momento NON e' ancora passato (orologi strani, copie vecchie
+            // senza EXTRA_SCATTO: scatto=0) resta il comportamento v4.142:
+            // senza barra nessuna conferma.
+            val momentoPassato = scatto > 0L && System.currentTimeMillis() >= scatto
+            if (!presente && !momentoPassato) {
+                registraRapporto(prefs, finestra, "barra=no momento=futuro: nessun-POST")
                 return
             }
-            if (!presente) return
+            val dove = if (presente) "barra=si" else "barra=no momento-passato"
 
             // 2) IL SEGNO: prima della rete, cosi' la prova non si perde mai.
             try {
@@ -135,6 +181,7 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
                     out.write(corpo.toByteArray(Charsets.UTF_8))
                 }
                 val esito = conn.responseCode
+                registraRapporto(prefs, finestra, dove + " POST=" + esito)
                 if (esito in 200..299) {
                     try {
                         prefs.edit().putString("confermato/$codice", giorno).apply()
@@ -145,7 +192,9 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
                 // rete giu' o sessione scaduta: il segno "scattato" resta e
                 // l'app confermera' alla prima apertura; la riserva del
                 // server al peggio parte (al peggio un doppione, MAI il
-                // silenzio: principio v4.118 intatto).
+                // silenzio: principio v4.118 intatto). Le finestre
+                // successive a +10/+30/+60 min RIPROVANO (v4.142).
+                registraRapporto(prefs, finestra, dove + " POST=errore")
             } finally {
                 conn?.disconnect()
             }
@@ -154,8 +203,30 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
         }
     }
 
+    /**
+     * v4.143 — IL RAPPORTO: una riga per finestra che lavora, ultime 10
+     * conservate. Esito leggibile via rapportoConferma() del modulo nativo:
+     * la diagnosi del mattino si LEGGE, non si indovina.
+     */
+    private fun registraRapporto(prefs: SharedPreferences, finestra: Int, esito: String) {
+        try {
+            val ora = SimpleDateFormat("dd/MM HH:mm:ss", Locale.ITALY).format(Date())
+            val nome = if (finestra >= 0) "W" + (finestra + 1) else "W?"
+            val vecchie = prefs.getString(RAPPORTO, null)
+                ?.split('\n')
+                ?.takeLast(9)
+                ?: emptyList()
+            prefs.edit()
+                .putString(RAPPORTO, (vecchie + (ora + " " + nome + " " + esito)).joinToString("\n"))
+                .apply()
+        } catch (_: Exception) {
+            // il rapporto e' una diagnostica: mai un errore al chiamante
+        }
+    }
+
     companion object {
         const val PREFS = "pfc-conferma-allarmi"
+        const val RAPPORTO = "rapporto"
         const val EXTRA_CODICE = "pfcCodice"
         const val EXTRA_TITOLO = "pfcTitolo"
         const val EXTRA_TESTO = "pfcTesto"
@@ -165,6 +236,15 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
         const val EXTRA_CORPO = "pfcCorpo"
 
         /**
+         * v4.143 — IL MOMENTO DELLA SVEGLIA (epoch ms), passato dal modulo
+         * all'armatura: e' la soglia che autorizza la conferma SENZA barra
+         * (System.currentTimeMillis() >= scatto). EXTRA_FINESTRA (0..4) dice
+         * QUALE finestra sta lavorando, solo per il rapporto.
+         */
+        const val EXTRA_SCATTO = "pfcScatto"
+        const val EXTRA_FINESTRA = "pfcFinestra"
+
+        /**
          * v4.142 — LE CINQUE FINESTRE DI CONFERMA, come OFFSET dal momento
          * base passato dal JavaScript (sveglia + 2 minuti). Il modulo arma
          * un allarme per OGNI offset (requestCode = hash(codice) + indice):
@@ -172,7 +252,9 @@ class ConfermaAllarmeReceiver : BroadcastReceiver() {
          * di svaz (chi svazza dopo 45 secondi ha gia' la prova presa); le
          * riprove a +10m/+30m/+60m salvano il caso "POST morto in doze" e
          * "allarme perso" — il telefono a quell'ora e' gia' sveglio (l'utente
-         * ha avuto la sveglia) e la rete respira.
+         * ha avuto la sveglia) e la rete respira. v4.143: con la conferma
+         * al momento passato, la +45s prende ANCHE chi svazza nei primi 45
+         * secondi (la barra vuota non e' piu' il silenzio).
          */
         val FINESTRE_OFFSET_MS = longArrayOf(
             -75_000L, // sveglia + 45 secondi
